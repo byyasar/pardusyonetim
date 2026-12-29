@@ -147,3 +147,43 @@ async fn test_static_fallback_does_not_shadow_api_or_ws() {
         .unwrap();
     assert_eq!(missing_file.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn test_static_security_headers_and_path_traversal_rejected() {
+    let addr = start_test_server().await;
+    let client = reqwest::Client::new();
+
+    let resp = client
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+
+    // Path traversal içeren yollar 404 dönmeli
+    let traversal = client
+        .get(format!("http://{addr}/..%2fCargo.toml"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(traversal.status(), StatusCode::NOT_FOUND);
+
+    let encoded_backslash = client
+        .get(format!("http://{addr}/app%5c..%5cindex.html"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(encoded_backslash.status(), StatusCode::NOT_FOUND);
+}

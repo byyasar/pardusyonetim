@@ -49,6 +49,20 @@ fn is_running_as_root() -> bool {
     false
 }
 
+/// Popup sürecine mevcut ortamdan güvenli şekilde aktarılabilecek ortam değişkenleri.
+const ALLOWED_POPUP_ENV_VARS: &[&str] = &[
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
 impl PopupRunner for ProcessPopupRunner {
     fn run(
         &self,
@@ -57,9 +71,16 @@ impl PopupRunner for ProcessPopupRunner {
     ) -> Pin<Box<dyn Future<Output = PopupOutput> + Send + '_>> {
         Box::pin(async move {
             let mut cmd = Command::new(&self.popup_bin);
-            cmd.stdin(Stdio::piped())
+            cmd.env_clear()
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+
+            for key in ALLOWED_POPUP_ENV_VARS {
+                if let Ok(val) = std::env::var(key) {
+                    cmd.env(key, val);
+                }
+            }
 
             #[cfg(target_os = "linux")]
             {

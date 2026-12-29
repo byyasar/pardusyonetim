@@ -7,7 +7,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,11 +16,13 @@ use uuid::Uuid;
 
 /// Yönetici oturum çerezinin sabit adı.
 pub const SESSION_COOKIE_NAME: &str = "etap_mys_session";
+/// Yönetici oturumu geçerlilik süresi (24 saat).
+const SESSION_TTL_HOURS: i64 = 24;
 
 #[derive(Debug, Clone)]
 struct SessionEntry {
     username: String,
-    _created_at: DateTime<Utc>,
+    created_at: DateTime<Utc>,
 }
 
 /// Bellek içi yönetici oturum deposu.
@@ -34,24 +36,41 @@ impl SessionStore {
         Self::default()
     }
 
-    /// Yeni bir oturum token'ı oluşturur ve belleğe kaydeder.
+    fn is_expired(entry: &SessionEntry, now: DateTime<Utc>) -> bool {
+        now.signed_duration_since(entry.created_at) >= Duration::hours(SESSION_TTL_HOURS)
+    }
+
+    /// Yeni bir oturum token'ı oluşturur, süresi dolmuş oturumları temizler ve belleğe kaydeder.
     pub async fn create_session(&self, username: &str) -> String {
+        let now = Utc::now();
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let entry = SessionEntry {
             username: username.to_string(),
-            _created_at: Utc::now(),
+            created_at: now,
         };
-        self.sessions.write().await.insert(token.clone(), entry);
+        let mut sessions = self.sessions.write().await;
+        sessions.retain(|_, existing| !Self::is_expired(existing, now));
+        sessions.insert(token.clone(), entry);
         token
     }
 
-    /// Oturum token'ı geçerliyse kullanıcı adını döndürür.
+    /// Oturum token'ı geçerliyse kullanıcı adını döndürür; süresi dolmuşsa bellekten siler.
     pub async fn validate_session(&self, token: &str) -> Option<String> {
-        self.sessions
-            .read()
-            .await
-            .get(token)
-            .map(|entry| entry.username.clone())
+        let now = Utc::now();
+        let expired = {
+            let sessions = self.sessions.read().await;
+            match sessions.get(token) {
+                Some(entry) if !Self::is_expired(entry, now) => {
+                    return Some(entry.username.clone());
+                }
+                Some(_) => true,
+                None => false,
+            }
+        };
+        if expired {
+            self.sessions.write().await.remove(token);
+        }
+        None
     }
 
     /// Oturumu bellekten siler.
@@ -145,5 +164,61 @@ impl FromRequestParts<Arc<AppState>> for AuthenticatedAdmin {
             Json(json!({ "error": "Oturum açmanız gerekiyor." })),
         )
             .into_response())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[tokio::test]
+    async fn test_session_store_ttl_expiration_and_cleanup() {
+        let store = SessionStore::new();
+        let valid_token = store.create_session("admin").await;
+        assert_eq!(
+            store.validate_session(&valid_token).await.as_deref(),
+            Some("admin")
+        );
+
+        // 25 saat öncesine ait süresi dolmuş oturum ekle
+        let expired_token = "expired-token-1".to_string();
+        let expired_token_2 = "expired-token-2".to_string();
+        let expired_time = Utc::now() - Duration::hours(25);
+        {
+            let mut map = store.sessions.write().await;
+            map.insert(
+                expired_token.clone(),
+                SessionEntry {
+                    username: "admin".to_string(),
+                    created_at: expired_time,
+                },
+            );
+            map.insert(
+                expired_token_2.clone(),
+                SessionEntry {
+                    username: "admin".to_string(),
+                    created_at: expired_time,
+                },
+            );
+        }
+
+        // validate_session süresi dolanı reddetmeli ve bellekten silmeli
+        assert_eq!(store.validate_session(&expired_token).await, None);
+        assert!(
+            !store.sessions.read().await.contains_key(&expired_token),
+            "süresi dolmuş oturum validate sırasında silinmeli"
+        );
+
+        // create_session çağrısı kalan süresi dolmuş oturumları temizlemeli
+        let _new_token = store.create_session("admin").await;
+        assert!(
+            !store.sessions.read().await.contains_key(&expired_token_2),
+            "süresi dolmuş oturum create_session sırasında temizlenmeli"
+        );
+        assert_eq!(
+            store.validate_session(&valid_token).await.as_deref(),
+            Some("admin")
+        );
     }
 }

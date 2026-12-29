@@ -412,3 +412,62 @@ printf '{\"status\":\"Read\",\"reply_text\":null}'
     assert_eq!(output.status, DeliveryStatus::Read);
     assert_eq!(output.reply_text, None);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_process_popup_runner_does_not_leak_agent_token() {
+    use agent::popup_runner::ProcessPopupRunner;
+    use std::os::unix::fs::PermissionsExt;
+
+    std::env::set_var("AGENT_TOKEN", "super-secret-agent-token-do-not-leak");
+    std::env::set_var("ETAP_UNRELATED_SECRET", "should-also-not-leak");
+
+    let script_path = std::env::temp_dir().join(format!(
+        "etap-mys-env-leak-test-{}.sh",
+        std::process::id()
+    ));
+    let script_content = "\
+#!/bin/sh
+cat >/dev/null
+if [ -n \"$AGENT_TOKEN\" ] || [ -n \"$ETAP_UNRELATED_SECRET\" ]; then
+    printf '{\"status\":\"Dismissed\",\"reply_text\":\"LEAKED:%s:%s\"}' \"$AGENT_TOKEN\" \"$ETAP_UNRELATED_SECRET\"
+else
+    printf '{\"status\":\"Read\",\"reply_text\":null}'
+fi
+";
+    std::fs::write(&script_path, script_content).expect("test betiği yazılmalı");
+    let mut perms = std::fs::metadata(&script_path)
+        .expect("metadata okunmalı")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms).expect("çalıştırma izni verilmeli");
+
+    let runner = ProcessPopupRunner::new(script_path.clone());
+    let input = PopupInput {
+        announcement_id: "ann-env-check".to_string(),
+        body: "Test".to_string(),
+        reply_type: ReplyType::AckOnly,
+        important: false,
+        quick_replies: vec![],
+        timeout_secs: 2,
+    };
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.run(input, SessionInfo::default()),
+    )
+    .await
+    .expect("popup zaman aşımına uğramamalı");
+
+    let _ = std::fs::remove_file(&script_path);
+    std::env::remove_var("AGENT_TOKEN");
+    std::env::remove_var("ETAP_UNRELATED_SECRET");
+
+    assert_eq!(
+        output.status,
+        DeliveryStatus::Read,
+        "AGENT_TOKEN veya diğer gizli ortam değişkenleri popup sürecine sızmamalı: {:?}",
+        output.reply_text
+    );
+    assert_eq!(output.reply_text, None);
+}

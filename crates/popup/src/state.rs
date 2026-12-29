@@ -1,6 +1,6 @@
 //! GUI-bağımsız bildirim penceresi durum makinesi.
 
-use protocol::{DeliveryStatus, PopupInput, PopupOutput};
+use protocol::{DeliveryStatus, PopupInput, PopupOutput, MAX_ANNOUNCEMENT_CHARS};
 
 /// Bildirim penceresinin zaman aşımı ve kullanıcı etkileşimi durumunu yönetir.
 pub struct PopupState {
@@ -58,9 +58,10 @@ impl PopupState {
         if trimmed.is_empty() {
             return None;
         }
+        let capped: String = trimmed.chars().take(MAX_ANNOUNCEMENT_CHARS).collect();
         Some(PopupOutput {
             status: DeliveryStatus::Replied,
-            reply_text: Some(trimmed.to_string()),
+            reply_text: Some(capped),
         })
     }
 
@@ -182,5 +183,17 @@ mod tests {
                 reply_text: Some("Geliyorum".to_string()),
             })
         );
+    }
+
+    #[test]
+    fn test_free_text_reply_capped_to_max_chars() {
+        let mut state = PopupState::new(sample_input(ReplyType::FreeText, 300));
+        let oversized = "ş".repeat(protocol::MAX_ANNOUNCEMENT_CHARS + 250);
+        let result = state
+            .submit_reply(oversized)
+            .expect("dolu yanıt Replied üretmeli");
+        assert_eq!(result.status, DeliveryStatus::Replied);
+        let reply = result.reply_text.expect("reply_text dolu olmalı");
+        assert_eq!(reply.chars().count(), protocol::MAX_ANNOUNCEMENT_CHARS);
     }
 }

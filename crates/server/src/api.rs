@@ -11,9 +11,10 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use chrono::Utc;
 use protocol::{
     validate_announcement_body, validate_quick_replies, AnnouncementSummary, BoardSummary,
-    DeliveryRecord, ProtocolError, ReplyType, ServerToAgent, UiEvent,
+    DeliveryRecord, DeliveryStatus, ProtocolError, ReplyType, ServerToAgent, UiEvent,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -260,7 +261,7 @@ pub async fn create_announcement(
         targets.push((board_id.clone(), online));
     }
 
-    let (announcement, deliveries) = state
+    let (announcement, mut deliveries) = state
         .db
         .create_announcement(
             &validated_body,
@@ -275,7 +276,7 @@ pub async fn create_announcement(
     let timeout_secs = announcement.reply_type.default_timeout_secs();
     for (board_id, is_online) in &targets {
         if *is_online {
-            state
+            let sent = state
                 .send_to_agent(
                     board_id,
                     ServerToAgent::ShowAnnouncement {
@@ -288,6 +289,26 @@ pub async fn create_announcement(
                     },
                 )
                 .await;
+            if !sent {
+                let now = Utc::now().to_rfc3339();
+                if let Ok(Some(updated)) = state
+                    .db
+                    .update_delivery_result(
+                        &announcement.id,
+                        board_id,
+                        DeliveryStatus::Unreachable,
+                        None,
+                        None,
+                        &now,
+                    )
+                    .await
+                {
+                    if let Some(d) = deliveries.iter_mut().find(|d| d.board_id == *board_id) {
+                        *d = updated.clone();
+                    }
+                    state.broadcast_ui(UiEvent::DeliveryUpdated(updated));
+                }
+            }
         }
     }
 
@@ -333,14 +354,14 @@ pub async fn retry_announcement(
         .ok_or_else(|| ApiError::NotFound("Duyuru bulunamadı.".to_string()))?;
 
     let online_ids = state.online_board_ids().await;
-    let retried = state
+    let mut retried = state
         .db
         .mark_unreachable_for_retry(&id, &online_ids)
         .await?;
 
     let timeout_secs = announcement.reply_type.default_timeout_secs();
-    for delivery in &retried {
-        state
+    for delivery in &mut retried {
+        let sent = state
             .send_to_agent(
                 &delivery.board_id,
                 ServerToAgent::ShowAnnouncement {
@@ -353,7 +374,26 @@ pub async fn retry_announcement(
                 },
             )
             .await;
-        state.broadcast_ui(UiEvent::DeliveryUpdated(delivery.clone()));
+        if sent {
+            state.broadcast_ui(UiEvent::DeliveryUpdated(delivery.clone()));
+        } else {
+            let now = Utc::now().to_rfc3339();
+            if let Ok(Some(updated)) = state
+                .db
+                .update_delivery_result(
+                    &announcement.id,
+                    &delivery.board_id,
+                    DeliveryStatus::Unreachable,
+                    None,
+                    None,
+                    &now,
+                )
+                .await
+            {
+                *delivery = updated.clone();
+                state.broadcast_ui(UiEvent::DeliveryUpdated(updated));
+            }
+        }
     }
 
     Ok(Json(RetryResponse { retried }))
@@ -405,13 +445,18 @@ pub async fn export_announcement_csv(
     Ok((StatusCode::OK, headers, csv).into_response())
 }
 
-/// RFC 4180 kurallarına göre CSV hücresini kaçışlar.
+/// RFC 4180 kurallarına göre CSV hücresini kaçışlar ve formül enjeksiyonunu engeller.
 pub fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\r', '\n']) {
-        let escaped = field.replace('"', "\"\"");
-        format!("\"{escaped}\"")
+    let neutralized = if field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{field}")
     } else {
         field.to_string()
+    };
+    if neutralized.contains([',', '"', '\r', '\n']) {
+        let escaped = neutralized.replace('"', "\"\"");
+        format!("\"{escaped}\"")
+    } else {
+        neutralized
     }
 }
 
@@ -455,5 +500,13 @@ mod tests {
         assert_eq!(csv_escape("Evet \"tamam\""), "\"Evet \"\"tamam\"\"\"");
         assert_eq!(csv_escape("Satır1\nSatır2"), "\"Satır1\nSatır2\"");
         assert_eq!(csv_escape("Satır1\r\nSatır2"), "\"Satır1\r\nSatır2\"");
+        // CSV formül enjeksiyonu koruması
+        assert_eq!(csv_escape("=CMD()"), "'=CMD()");
+        assert_eq!(csv_escape("+1+1"), "'+1+1");
+        assert_eq!(csv_escape("-2+3"), "'-2+3");
+        assert_eq!(csv_escape("@SUM(A1:A2)"), "'@SUM(A1:A2)");
+        assert_eq!(csv_escape("\tsecret"), "'\tsecret");
+        assert_eq!(csv_escape("\rformula"), "\"'\rformula\"");
+        assert_eq!(csv_escape("=HYPERLINK(\"a\",\"b\")"), "\"'=HYPERLINK(\"\"a\"\",\"\"b\"\")\"");
     }
 }

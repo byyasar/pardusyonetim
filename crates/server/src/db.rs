@@ -3,11 +3,12 @@
 use chrono::Utc;
 use protocol::{
     AnnouncementSummary, BoardSummary, DeliveryRecord, DeliveryStatus, ProtocolError, ReplyType,
-    DEFAULT_QUICK_REPLIES,
+    DEFAULT_QUICK_REPLIES, MAX_ANNOUNCEMENT_CHARS,
 };
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{FromRow, SqlitePool};
 use std::str::FromStr;
+use std::time::Duration;
 use uuid::Uuid;
 
 const SETTINGS_KEY_QUICK_REPLIES: &str = "quick_replies";
@@ -122,11 +123,20 @@ impl TryFrom<DeliveryRow> for DeliveryRecord {
 impl Db {
     /// Veritabanına bağlanır, yabancı anahtar desteğini açar ve migration'ları çalıştırır.
     pub async fn connect(database_url: &str) -> Result<Self, DbError> {
-        let options = SqliteConnectOptions::from_str(database_url)?
+        let is_memory = database_url == ":memory:"
+            || database_url.starts_with("sqlite::memory:")
+            || database_url.contains("mode=memory");
+
+        let mut options = SqliteConnectOptions::from_str(database_url)?
             .create_if_missing(true)
             .foreign_keys(true);
 
-        let is_memory = database_url == ":memory:" || database_url.starts_with("sqlite::memory:");
+        if !is_memory {
+            options = options
+                .journal_mode(SqliteJournalMode::Wal)
+                .busy_timeout(Duration::from_secs(5));
+        }
+
         let max_connections = if is_memory { 1 } else { 5 };
 
         let pool = SqlitePoolOptions::new()
@@ -453,6 +463,14 @@ impl Db {
         teacher_name: Option<&str>,
         responded_at: &str,
     ) -> Result<Option<DeliveryRecord>, DbError> {
+        let clamped_reply: Option<String> = reply_text.map(|text| {
+            if text.chars().count() > MAX_ANNOUNCEMENT_CHARS {
+                text.chars().take(MAX_ANNOUNCEMENT_CHARS).collect()
+            } else {
+                text.to_string()
+            }
+        });
+
         let result = sqlx::query(
             r#"
             UPDATE deliveries
@@ -461,7 +479,7 @@ impl Db {
             "#,
         )
         .bind(status.as_str())
-        .bind(reply_text)
+        .bind(clamped_reply.as_deref())
         .bind(teacher_name)
         .bind(responded_at)
         .bind(announcement_id)
@@ -898,5 +916,63 @@ mod tests {
         db.set_all_boards_offline().await.unwrap();
         let b1 = db.get_board("b1").await.unwrap().unwrap();
         assert!(!b1.online);
+    }
+
+    #[tokio::test]
+    async fn test_update_delivery_result_clamps_reply_text() {
+        let db = setup_db().await;
+        db.upsert_board_on_register("b1", "10-A", "h1", "10.0.0.1", None, false)
+            .await
+            .unwrap();
+        let (ann, _) = db
+            .create_announcement(
+                "Test duyuru",
+                ReplyType::FreeText,
+                false,
+                &[],
+                "admin",
+                &[("b1".to_string(), true)],
+            )
+            .await
+            .unwrap();
+
+        let oversized = "ğ".repeat(protocol::MAX_ANNOUNCEMENT_CHARS + 500);
+        let updated = db
+            .update_delivery_result(
+                &ann.id,
+                "b1",
+                DeliveryStatus::Replied,
+                Some(&oversized),
+                Some("Öğretmen"),
+                "2026-12-29T12:00:00Z",
+            )
+            .await
+            .unwrap()
+            .expect("teslimat güncellenmeli");
+
+        let saved = updated.reply_text.expect("reply_text olmalı");
+        assert_eq!(saved.chars().count(), protocol::MAX_ANNOUNCEMENT_CHARS);
+    }
+
+    #[tokio::test]
+    async fn test_file_sqlite_enables_wal_mode() {
+        let db_path = std::env::temp_dir().join(format!(
+            "etap-mys-wal-test-{}-{}.db",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        let url = format!("sqlite://{}", db_path.display());
+        let db = Db::connect(&url).await.expect("dosya sqlite bağlanmalı");
+
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode;")
+            .fetch_one(&db.pool)
+            .await
+            .expect("journal_mode okunmalı");
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
     }
 }

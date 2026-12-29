@@ -15,7 +15,7 @@ use eframe::egui::{
     self, Align, Color32, FontId, Frame, Layout, Margin, ProgressBar, RichText, Rounding,
     ScrollArea, Stroke, TextEdit, Vec2, ViewportBuilder, ViewportCommand, WindowLevel,
 };
-use protocol::{DeliveryStatus, PopupInput, PopupOutput, ReplyType};
+use protocol::{DeliveryStatus, PopupInput, PopupOutput, ReplyType, MAX_ANNOUNCEMENT_CHARS};
 
 use crate::state::PopupState;
 
@@ -182,9 +182,27 @@ impl eframe::App for PopupApp {
 
         let important = self.state.input().important;
         let accent = self.accent_color();
+        let border_width = if important { 4.0_f32 } else { 2.0_f32 };
+
+        let footer_frame = Frame::none()
+            .fill(COLOR_BG)
+            .stroke(Stroke::new(border_width, accent))
+            .inner_margin(Margin {
+                left: 18.0,
+                right: 18.0,
+                top: 10.0,
+                bottom: 14.0,
+            });
+
+        egui::TopBottomPanel::bottom("countdown_bar")
+            .frame(footer_frame)
+            .show(ctx, |ui| {
+                self.render_footer(ui, accent);
+            });
+
         let outer_frame = Frame::none()
             .fill(COLOR_BG)
-            .stroke(Stroke::new(if important { 4.0_f32 } else { 2.0_f32 }, accent))
+            .stroke(Stroke::new(border_width, accent))
             .inner_margin(Margin::same(18.0));
 
         egui::CentralPanel::default()
@@ -192,11 +210,13 @@ impl eframe::App for PopupApp {
             .show(ctx, |ui| {
                 self.render_header(ui, ctx, important, accent);
                 ui.add_space(14.0);
-                self.render_body_card(ui, important);
-                ui.add_space(16.0);
-                self.render_actions(ui, ctx);
-                ui.add_space(14.0);
-                self.render_footer(ui, accent);
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.render_body_card(ui, important);
+                        ui.add_space(16.0);
+                        self.render_actions(ui, ctx);
+                    });
             });
     }
 }
@@ -392,6 +412,7 @@ impl PopupApp {
                     let response = ui.add_sized(
                         Vec2::new(input_width, 50.0),
                         TextEdit::singleline(&mut self.reply_draft)
+                            .char_limit(MAX_ANNOUNCEMENT_CHARS)
                             .font(FontId::proportional(19.0))
                             .hint_text("Cevabınızı yazın...")
                             .margin(Margin::symmetric(12.0, 12.0)),

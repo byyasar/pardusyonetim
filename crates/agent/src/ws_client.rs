@@ -39,10 +39,14 @@ pub async fn run_agent(config: AgentConfig) {
 
 /// Tahta ajanını özel bir `PopupRunner` ile çalıştırır (entegrasyon testleri için de uygundur).
 pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig, runner: Arc<R>) {
+    let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<AgentToServer>();
+    let detector_cfg = config.clone();
+    let queue = AnnouncementQueue::new(runner, move || detect_session(&detector_cfg), outgoing_tx);
+    let mut pending_outgoing: Option<AgentToServer> = None;
     let mut attempt: u32 = 0;
 
     loop {
-        match connect_and_run(&config, runner.clone()).await {
+        match connect_and_run(&config, &queue, &mut outgoing_rx, &mut pending_outgoing).await {
             Ok(()) => {
                 info!("Sunucu bağlantısı kapandı, yeniden bağlanılacak.");
                 attempt = 0;
@@ -59,9 +63,11 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
     }
 }
 
-async fn connect_and_run<R: PopupRunner + 'static>(
+async fn connect_and_run(
     config: &AgentConfig,
-    runner: Arc<R>,
+    queue: &AnnouncementQueue,
+    outgoing_rx: &mut mpsc::UnboundedReceiver<AgentToServer>,
+    pending_outgoing: &mut Option<AgentToServer>,
 ) -> Result<(), String> {
     let mut request = config
         .server_url
@@ -85,14 +91,6 @@ async fn connect_and_run<R: PopupRunner + 'static>(
     );
 
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
-    let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<AgentToServer>();
-
-    let detector_cfg = config.clone();
-    let queue = AnnouncementQueue::new(
-        runner,
-        move || detect_session(&detector_cfg),
-        outgoing_tx.clone(),
-    );
 
     // İlk kayıt mesajını gönder
     let initial_session = detect_session(config);
@@ -105,6 +103,14 @@ async fn connect_and_run<R: PopupRunner + 'static>(
         agent_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     send_agent_message(&mut ws_tx, &register_msg).await?;
+
+    // Önceki bağlantıda gönderilemeden kopan bir sonuç varsa ilk olarak onu ilet
+    if let Some(msg) = pending_outgoing.take() {
+        if let Err(err) = send_agent_message(&mut ws_tx, &msg).await {
+            *pending_outgoing = Some(msg);
+            return Err(err);
+        }
+    }
 
     let mut heartbeat = tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -127,6 +133,7 @@ async fn connect_and_run<R: PopupRunner + 'static>(
             Some(msg) = outgoing_rx.recv() => {
                 if let Err(err) = send_agent_message(&mut ws_tx, &msg).await {
                     warn!("Sunucuya mesaj gönderilemedi: {err}");
+                    *pending_outgoing = Some(msg);
                     break;
                 }
             }

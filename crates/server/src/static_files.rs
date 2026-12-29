@@ -28,6 +28,10 @@ pub async fn static_handler(uri: Uri) -> Response {
             .into_response();
     }
 
+    if is_unsafe_path(raw_path) {
+        return (StatusCode::NOT_FOUND, "Sayfa bulunamadı.").into_response();
+    }
+
     let asset_path = if raw_path == "/" || raw_path.is_empty() {
         "index.html"
     } else {
@@ -51,12 +55,37 @@ pub async fn static_handler(uri: Uri) -> Response {
             if let Ok(ct_val) = HeaderValue::from_str(&content_type) {
                 response = response.header(CONTENT_TYPE, ct_val);
             }
-            response = response.header(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            response = response
+                .header(CACHE_CONTROL, HeaderValue::from_static("no-cache"))
+                .header(
+                    "X-Content-Type-Options",
+                    HeaderValue::from_static("nosniff"),
+                )
+                .header("X-Frame-Options", HeaderValue::from_static("DENY"));
 
             response
                 .body(Body::from(content.data.into_owned()))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
         None => (StatusCode::NOT_FOUND, "Sayfa bulunamadı.").into_response(),
+    }
+}
+
+fn is_unsafe_path(path: &str) -> bool {
+    path.contains("..") || path.contains('\\')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_unsafe_path;
+
+    #[test]
+    fn test_is_unsafe_path_rejects_traversal_and_backslash() {
+        assert!(is_unsafe_path("/../Cargo.toml"));
+        assert!(is_unsafe_path("/a/..%2fb"));
+        assert!(is_unsafe_path("/a\\b"));
+        assert!(!is_unsafe_path("/"));
+        assert!(!is_unsafe_path("/app.js"));
+        assert!(!is_unsafe_path("/styles.css"));
     }
 }

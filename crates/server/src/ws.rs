@@ -15,9 +15,13 @@ use serde_json::json;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
+
+/// Ajanlar her 15 sn'de bir heartbeat gönderir; 45 sn sessizlik ölü TCP bağlantısı sayılır.
+const AGENT_WS_READ_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// İstek uzantılarından istemci IP adresini güvenli şekilde okuyan çıkarıcı.
 /// Test ortamında `ConnectInfo` yoksa `"unknown"` döner.
@@ -91,9 +95,18 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                 debug!(%conn_id, "Ajan yazma görevi sonlandı, bağlantı kapatılıyor.");
                 break;
             }
-            incoming = ws_rx.next() => {
-                let Some(frame) = incoming else {
-                    break;
+            incoming = tokio::time::timeout(AGENT_WS_READ_TIMEOUT, ws_rx.next()) => {
+                let frame = match incoming {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => break,
+                    Err(_) => {
+                        warn!(
+                            %conn_id,
+                            board_id = ?registered_board_id,
+                            "Ajan WebSocket okuma zaman aşımı (45 sn), bağlantı kapatılıyor."
+                        );
+                        break;
+                    }
                 };
                 match frame {
                     Ok(Message::Text(text)) => {
@@ -106,6 +119,15 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                 is_locked,
                                 agent_version,
                             }) => {
+                                if let Some(ref existing_board_id) = registered_board_id {
+                                    warn!(
+                                        %existing_board_id,
+                                        attempted_board_id = %board_id,
+                                        %conn_id,
+                                        "Aynı WebSocket bağlantısı üzerinden mükerrer Register mesajı reddedildi"
+                                    );
+                                    continue;
+                                }
                                 info!(
                                     %board_id,
                                     %board_name,

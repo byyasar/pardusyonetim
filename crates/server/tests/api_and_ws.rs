@@ -653,3 +653,178 @@ async fn test_retry_unreachable_and_csv_export_bom_escaping() {
         .unwrap();
     assert_eq!(after_del_ann["deliveries"][0]["board_name_snapshot"], "11-B");
 }
+
+#[tokio::test]
+async fn test_duplicate_register_ignored_on_same_ws() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+    let cookie = srv.login_and_get_cookie(&client).await;
+
+    let mut agent_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws, _) = tokio_tungstenite::connect_async(agent_req)
+        .await
+        .expect("Agent bağlanmalı");
+
+    // İlk Register geçerli
+    let reg1 = AgentToServer::Register {
+        board_id: "board-orig".to_string(),
+        board_name: "10-A".to_string(),
+        hostname: "etap-10a".to_string(),
+        active_user: Some("ogretmen1".to_string()),
+        is_locked: false,
+        agent_version: "0.1.0".to_string(),
+    };
+    agent_ws
+        .send(Message::Text(serde_json::to_string(&reg1).unwrap().into()))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut agent_ws).await;
+
+    // Aynı WS üzerinden farklı board_id ile ikinci Register yoksayılmalı
+    let reg2 = AgentToServer::Register {
+        board_id: "board-spoof".to_string(),
+        board_name: "Sahte".to_string(),
+        hostname: "spoof".to_string(),
+        active_user: None,
+        is_locked: false,
+        agent_version: "0.1.0".to_string(),
+    };
+    agent_ws
+        .send(Message::Text(serde_json::to_string(&reg2).unwrap().into()))
+        .await
+        .unwrap();
+
+    // Kısa süre bekle ve sadece board-orig'in var olduğunu doğrula
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let boards: Vec<BoardSummary> = client
+        .get(srv.http_url("/api/boards"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(boards.len(), 1);
+    assert_eq!(boards[0].id, "board-orig");
+    assert!(boards[0].online);
+
+    // Bağlantı kapanınca board-orig düzgünce offline olmalı
+    agent_ws.close(None).await.unwrap();
+    for _ in 0..20 {
+        let boards: Vec<BoardSummary> = client
+            .get(srv.http_url("/api/boards"))
+            .header(COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if boards.iter().any(|b| b.id == "board-orig" && !b.online) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("board-orig bağlantı kapanınca offline olmadı");
+}
+
+#[tokio::test]
+async fn test_send_to_agent_failure_marks_delivery_unreachable() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    db.upsert_board_on_register("board-dead", "12-C", "h-dead", "10.0.0.5", None, false)
+        .await
+        .unwrap();
+
+    let config = Config {
+        bind_addr: "127.0.0.1:0".to_string(),
+        database_url: "sqlite::memory:".to_string(),
+        agent_token: "test-token".to_string(),
+        admin_user: "admin".to_string(),
+        admin_password: "secret".to_string(),
+        cookie_secure: false,
+    };
+    let state = Arc::new(AppState::new(db, config));
+
+    // Receiver'ı hemen düşürülen (dead) bir kanal kaydet: is_board_online() == true ama send_to_agent() == false
+    let (dead_tx, dead_rx) = tokio::sync::mpsc::unbounded_channel();
+    drop(dead_rx);
+    state
+        .register_agent("board-dead".to_string(), uuid::Uuid::new_v4(), dead_tx)
+        .await;
+
+    let app = server::build_router(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let client = reqwest::Client::new();
+    let login_resp = client
+        .post(format!("http://{addr}/api/login"))
+        .json(&json!({ "username": "admin", "password": "secret" }))
+        .send()
+        .await
+        .unwrap();
+    let cookie = login_resp
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // 1. create_announcement sırasında send_to_agent false dönerse teslimat Unreachable olmalı
+    let create_resp = client
+        .post(format!("http://{addr}/api/announcements"))
+        .header(COOKIE, &cookie)
+        .json(&json!({
+            "board_ids": ["board-dead"],
+            "body": "TOCTOU testi",
+            "reply_type": "AckOnly",
+            "important": false,
+            "quick_replies": null
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let create_val: Value = create_resp.json().await.unwrap();
+    let ann_id = create_val["announcement"]["id"].as_str().unwrap().to_string();
+    let deliveries: Vec<DeliveryRecord> =
+        serde_json::from_value(create_val["deliveries"].clone()).unwrap();
+    assert_eq!(deliveries[0].status, DeliveryStatus::Unreachable);
+
+    // 2. retry_announcement sırasında da send_to_agent false dönerse Unreachable'a geri dönmeli
+    let retry_resp = client
+        .post(format!("http://{addr}/api/announcements/{ann_id}/retry"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry_resp.status(), StatusCode::OK);
+
+    let detail_val: Value = client
+        .get(format!("http://{addr}/api/announcements/{ann_id}"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detail_val["deliveries"][0]["status"], "Unreachable");
+}
