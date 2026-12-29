@@ -181,18 +181,21 @@ impl PopupRunner for ProcessPopupRunner {
             .await;
 
             match wait_result {
-                Ok((Ok(_exit_status), stdout_buf, stderr_buf)) => {
-                    if !stderr_buf.is_empty() {
+                Ok((Ok(exit_status), stdout_buf, stderr_buf)) => {
+                    let stderr_text = String::from_utf8_lossy(&stderr_buf);
+                    if !stderr_text.trim().is_empty() {
                         debug!(
-                            stderr = %String::from_utf8_lossy(&stderr_buf),
+                            stderr = %stderr_text.trim(),
                             "Popup stderr çıktısı"
                         );
                     }
                     match serde_json::from_slice::<PopupOutput>(&stdout_buf) {
                         Ok(output) => output,
                         Err(err) => {
-                            debug!(
-                                raw = %String::from_utf8_lossy(&stdout_buf),
+                            warn!(
+                                exit = %exit_status,
+                                raw = %String::from_utf8_lossy(&stdout_buf).trim(),
+                                stderr = %stderr_text.trim(),
                                 "Popup çıktısı ayrıştırılamadı: {err}"
                             );
                             PopupOutput {

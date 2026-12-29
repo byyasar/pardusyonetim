@@ -57,6 +57,8 @@ fn main() {
 
     let native_options = eframe::NativeOptions {
         centered: true,
+        #[cfg(target_os = "windows")]
+        renderer: eframe::Renderer::Wgpu,
         viewport: ViewportBuilder::default()
             .with_title(window_title)
             .with_inner_size(initial_size)
