@@ -1,0 +1,17 @@
+# Pardus ETAP 23 (Debian 12 Bookworm / glibc 2.36) uyumlu .deb derleme imaji
+FROM rust:1-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    pkg-config \
+    dpkg-dev \
+    libasound2-dev \
+    libx11-dev \
+    libxcb-render0-dev \
+    libxcb-shape0-dev \
+    libxcb-xfixes0-dev \
+    libxkbcommon-dev \
+    libgl1-mesa-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work

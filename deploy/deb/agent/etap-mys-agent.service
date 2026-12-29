@@ -1,0 +1,16 @@
+[Unit]
+Description=ETAP MYS Tahta Ajani
+Documentation=https://github.com/pardus/etap-mys
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/etap-mys/agent.env
+Environment=POPUP_BIN=/usr/bin/etap-mys-popup
+ExecStart=/usr/bin/etap-mys-agent
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

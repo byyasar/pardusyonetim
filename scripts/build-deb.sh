@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+if ! command -v dpkg-deb >/dev/null 2>&1; then
+  echo "Hata: 'dpkg-deb' bulunamadi. Bu betik Pardus/Debian uzerinde veya ./scripts/build-deb-docker.sh ile calistirilmalidir." >&2
+  exit 1
+fi
+
+VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+if [ -z "$VERSION" ]; then
+  VERSION="0.1.0"
+fi
+
+ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+PKG_NAME="etap-mys-agent"
+OUT_DIR="${ROOT_DIR}/dist"
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+
+echo "==> Rust release derlemesi baslatiliyor (agent + popup)..."
+cargo build --release -p agent -p popup
+
+PKG_ROOT="${STAGE_DIR}/${PKG_NAME}_${VERSION}_${ARCH}"
+mkdir -p \
+  "${PKG_ROOT}/DEBIAN" \
+  "${PKG_ROOT}/usr/bin" \
+  "${PKG_ROOT}/etc/etap-mys" \
+  "${PKG_ROOT}/lib/systemd/system"
+
+install -m 0755 "target/release/agent" "${PKG_ROOT}/usr/bin/etap-mys-agent"
+install -m 0755 "target/release/popup" "${PKG_ROOT}/usr/bin/etap-mys-popup"
+
+if command -v strip >/dev/null 2>&1; then
+  strip --strip-unneeded "${PKG_ROOT}/usr/bin/etap-mys-agent" "${PKG_ROOT}/usr/bin/etap-mys-popup" || true
+fi
+
+install -m 0600 "deploy/deb/agent/agent.env" "${PKG_ROOT}/etc/etap-mys/agent.env"
+install -m 0644 "deploy/deb/agent/etap-mys-agent.service" "${PKG_ROOT}/lib/systemd/system/etap-mys-agent.service"
+install -m 0755 "deploy/deb/agent/postinst" "${PKG_ROOT}/DEBIAN/postinst"
+install -m 0755 "deploy/deb/agent/prerm" "${PKG_ROOT}/DEBIAN/prerm"
+install -m 0755 "deploy/deb/agent/postrm" "${PKG_ROOT}/DEBIAN/postrm"
+
+cat > "${PKG_ROOT}/DEBIAN/conffiles" <<'EOF'
+/etc/etap-mys/agent.env
+EOF
+
+INSTALLED_SIZE="$(du -sk "${PKG_ROOT}" | awk '{print $1}')"
+
+cat > "${PKG_ROOT}/DEBIAN/control" <<EOF
+Package: ${PKG_NAME}
+Version: ${VERSION}
+Section: admin
+Priority: optional
+Architecture: ${ARCH}
+Installed-Size: ${INSTALLED_SIZE}
+Maintainer: ETAP MYS Gelistiricileri <etap-mys@localhost>
+Depends: libc6, libasound2, libx11-6, libxcb1, libxkbcommon0, libgl1, systemd
+Description: ETAP MYS Tahta Ajani ve Dokunmatik Duyuru Penceresi
+ Pardus ETAP 23 etkilesimli tahtalari icin merkezi duyuru alma,
+ dokunmatik cevaplama ve canli durum bildirimi saglayan Rust tabanli
+ tahta ajani ve egui bildirim penceresi.
+EOF
+
+mkdir -p "${OUT_DIR}"
+DEB_PATH="${OUT_DIR}/${PKG_NAME}_${VERSION}_${ARCH}.deb"
+
+echo "==> .deb paketi olusturuluyor: ${DEB_PATH}"
+dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${DEB_PATH}"
+
+echo ""
+echo "Basarili! Paket hazir: ${DEB_PATH}"
+echo "Pardus ETAP uzerinde kurmak icin:"
+echo "  sudo apt install -y ./$(basename "${DEB_PATH}")"
+echo "Veya tek komutta otomatik yapilandirma ile:"
+echo "  sudo ETAP_MYS_SERVER_URL=ws://<SUNUCU_IP>:8080/ws/agent ETAP_MYS_TOKEN=<TOKEN> apt install -y ./$(basename "${DEB_PATH}")"

@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+
+ENV_FILE="/etc/etap-mys/agent.env"
+
+case "${1:-}" in
+  configure)
+    mkdir -p /etc/etap-mys
+    if [ -f "$ENV_FILE" ]; then
+      chown root:root "$ENV_FILE"
+      chmod 600 "$ENV_FILE"
+    fi
+
+    # Toplu / katilimsiz kurulum destegi:
+    # sudo ETAP_MYS_SERVER_URL=ws://... ETAP_MYS_TOKEN=... apt install -y ./etap-mys-agent_*.deb
+    if [ -n "${ETAP_MYS_SERVER_URL:-}" ] && [ -f "$ENV_FILE" ]; then
+      sed -i "s|^SERVER_URL=.*|SERVER_URL=${ETAP_MYS_SERVER_URL}|" "$ENV_FILE"
+    fi
+    if [ -n "${ETAP_MYS_TOKEN:-}" ] && [ -f "$ENV_FILE" ]; then
+      sed -i "s|^AGENT_TOKEN=.*|AGENT_TOKEN=${ETAP_MYS_TOKEN}|" "$ENV_FILE"
+    fi
+    if [ -n "${ETAP_MYS_BOARD_NAME:-}" ] && [ -f "$ENV_FILE" ]; then
+      if grep -q '^BOARD_NAME=' "$ENV_FILE"; then
+        sed -i "s|^BOARD_NAME=.*|BOARD_NAME=${ETAP_MYS_BOARD_NAME}|" "$ENV_FILE"
+      else
+        printf '\nBOARD_NAME=%s\n' "$ETAP_MYS_BOARD_NAME" >> "$ENV_FILE"
+      fi
+    fi
+
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+      systemctl daemon-reload || true
+      systemctl enable etap-mys-agent.service || true
+
+      if [ -f "$ENV_FILE" ] && grep -q '^AGENT_TOKEN=BURAYA_SUNUCU_TOKENI_YAZIN$' "$ENV_FILE"; then
+        echo ""
+        echo "=================================================================="
+        echo "ETAP MYS Tahta Ajani kuruldu!"
+        echo "Servisi baslatmak icin $ENV_FILE dosyasina sunucu IP ve"
+        echo "AGENT_TOKEN bilgisini girip su komutu calistirin:"
+        echo "  sudo nano $ENV_FILE"
+        echo "  sudo systemctl restart etap-mys-agent"
+        echo "=================================================================="
+        echo ""
+      else
+        systemctl restart etap-mys-agent.service || true
+      fi
+    fi
+    ;;
+esac
+
+exit 0
