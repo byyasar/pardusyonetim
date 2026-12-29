@@ -1,3 +1,49 @@
 //! ETAP MYS merkezi sunucu kütüphanesi.
 
+pub mod api;
+pub mod auth;
+pub mod config;
 pub mod db;
+pub mod state;
+pub mod ws;
+
+use axum::routing::{get, patch, post};
+use axum::Router;
+use state::AppState;
+use std::sync::Arc;
+use tower_http::trace::TraceLayer;
+
+/// Merkezi sunucu HTTP ve WebSocket yönlendiricisini oluşturur.
+pub fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/api/login", post(api::login))
+        .route("/api/logout", post(api::logout))
+        .route("/api/me", get(api::me))
+        .route("/api/boards", get(api::list_boards))
+        .route(
+            "/api/boards/{id}",
+            patch(api::rename_board).delete(api::delete_board),
+        )
+        .route(
+            "/api/announcements",
+            get(api::list_announcements).post(api::create_announcement),
+        )
+        .route("/api/announcements/{id}", get(api::get_announcement))
+        .route(
+            "/api/announcements/{id}/retry",
+            post(api::retry_announcement),
+        )
+        .route(
+            "/api/announcements/{id}/export.csv",
+            get(api::export_announcement_csv),
+        )
+        .route("/api/messages/recent", get(api::recent_messages))
+        .route(
+            "/api/settings/quick-replies",
+            get(api::get_quick_replies).put(api::update_quick_replies),
+        )
+        .route("/ws/agent", get(ws::ws_agent_handler))
+        .route("/ws/ui", get(ws::ws_ui_handler))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}

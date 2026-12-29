@@ -1,0 +1,655 @@
+use futures_util::{SinkExt, StreamExt};
+use protocol::{
+    AgentToServer, AnnouncementSummary, BoardSummary, DeliveryRecord, DeliveryStatus, ReplyType,
+    ServerToAgent, UiEvent,
+};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+use server::config::Config;
+use server::db::Db;
+use server::state::AppState;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+
+struct TestServer {
+    addr: SocketAddr,
+    agent_token: String,
+    admin_user: String,
+    admin_password: String,
+}
+
+impl TestServer {
+    async fn start() -> Self {
+        let db = Db::connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite bağlanmalı");
+        let config = Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: "sqlite::memory:".to_string(),
+            agent_token: "test-agent-secret-token".to_string(),
+            admin_user: "admin".to_string(),
+            admin_password: "super-secret-password".to_string(),
+            cookie_secure: false,
+        };
+        let agent_token = config.agent_token.clone();
+        let admin_user = config.admin_user.clone();
+        let admin_password = config.admin_password.clone();
+
+        let state = Arc::new(AppState::new(db, config));
+        let app = server::build_router(state);
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener bind edilmeli");
+        let addr = listener.local_addr().expect("local_addr alınmalı");
+
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .expect("test sunucusu çalışmalı");
+        });
+
+        Self {
+            addr,
+            agent_token,
+            admin_user,
+            admin_password,
+        }
+    }
+
+    fn http_url(&self, path: &str) -> String {
+        format!("http://{}{}", self.addr, path)
+    }
+
+    fn ws_url(&self, path: &str) -> String {
+        format!("ws://{}{}", self.addr, path)
+    }
+
+    async fn login_and_get_cookie(&self, client: &reqwest::Client) -> String {
+        let resp = client
+            .post(self.http_url("/api/login"))
+            .json(&json!({
+                "username": self.admin_user,
+                "password": self.admin_password,
+            }))
+            .send()
+            .await
+            .expect("login isteği gönderilmeli");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let set_cookie = resp
+            .headers()
+            .get(SET_COOKIE)
+            .expect("Set-Cookie başlığı olmalı")
+            .to_str()
+            .expect("Set-Cookie geçerli ASCII olmalı")
+            .to_string();
+        assert!(
+            set_cookie.contains("etap_mys_session="),
+            "Çerez adı etap_mys_session olmalı: {set_cookie}"
+        );
+        assert!(
+            set_cookie.contains("HttpOnly"),
+            "Çerez HttpOnly olmalı: {set_cookie}"
+        );
+        assert!(
+            set_cookie.contains("SameSite=Lax"),
+            "Çerez SameSite=Lax olmalı: {set_cookie}"
+        );
+
+        set_cookie
+            .split(';')
+            .next()
+            .expect("cookie key=value")
+            .to_string()
+    }
+}
+
+async fn next_ui_event<S>(ws: &mut S) -> UiEvent
+where
+    S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    loop {
+        let msg = timeout(Duration::from_secs(3), ws.next())
+            .await
+            .expect("UI WS mesajı zaman aşımına uğradı")
+            .expect("UI WS akışı beklenmedik şekilde kapandı")
+            .expect("UI WS mesaj hatası");
+        if let Message::Text(text) = msg {
+            return serde_json::from_str(&text).expect("UiEvent JSON ayrıştırılmalı");
+        }
+    }
+}
+
+async fn next_server_to_agent<S>(ws: &mut S) -> ServerToAgent
+where
+    S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    loop {
+        let msg = timeout(Duration::from_secs(3), ws.next())
+            .await
+            .expect("Agent WS mesajı zaman aşımına uğradı")
+            .expect("Agent WS akışı beklenmedik şekilde kapandı")
+            .expect("Agent WS mesaj hatası");
+        if let Message::Text(text) = msg {
+            return serde_json::from_str(&text).expect("ServerToAgent JSON ayrıştırılmalı");
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_auth_login_cookie_and_protected_endpoints() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+
+    // Giriş yapmadan korumalı uç noktalar 401 dönmeli
+    let unauth_boards = client
+        .get(srv.http_url("/api/boards"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_boards.status(), StatusCode::UNAUTHORIZED);
+
+    let unauth_me = client.get(srv.http_url("/api/me")).send().await.unwrap();
+    assert_eq!(unauth_me.status(), StatusCode::UNAUTHORIZED);
+
+    // Yanlış şifre 401 dönmeli
+    let bad_login = client
+        .post(srv.http_url("/api/login"))
+        .json(&json!({ "username": "admin", "password": "wrong" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_login.status(), StatusCode::UNAUTHORIZED);
+    let err_json: Value = bad_login.json().await.unwrap();
+    assert!(err_json.get("error").is_some());
+
+    // Doğru giriş HttpOnly çerez vermeli
+    let cookie = srv.login_and_get_cookie(&client).await;
+
+    // Çerezle /api/me ve /api/boards 200 dönmeli
+    let me_resp = client
+        .get(srv.http_url("/api/me"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me_resp.status(), StatusCode::OK);
+    let me_body: Value = me_resp.json().await.unwrap();
+    assert_eq!(me_body["username"], "admin");
+
+    let boards_resp = client
+        .get(srv.http_url("/api/boards"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(boards_resp.status(), StatusCode::OK);
+    let boards: Vec<BoardSummary> = boards_resp.json().await.unwrap();
+    assert!(boards.is_empty());
+
+    // Hızlı cevap ayarları okuma/güncelleme
+    let qr_put = client
+        .put(srv.http_url("/api/settings/quick-replies"))
+        .header(COOKIE, &cookie)
+        .json(&json!({ "quick_replies": ["Anlaşıldı", "Yoldayım"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(qr_put.status(), StatusCode::OK);
+    let updated_qr: Vec<String> = qr_put.json().await.unwrap();
+    assert_eq!(updated_qr, vec!["Anlaşıldı", "Yoldayım"]);
+
+    let qr_get = client
+        .get(srv.http_url("/api/settings/quick-replies"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(qr_get.status(), StatusCode::OK);
+    let fetched_qr: Vec<String> = qr_get.json().await.unwrap();
+    assert_eq!(fetched_qr, vec!["Anlaşıldı", "Yoldayım"]);
+
+    // Çıkış sonrası aynı çerez geçersiz olmalı
+    let logout = client
+        .post(srv.http_url("/api/logout"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::OK);
+
+    let after_logout = client
+        .get(srv.http_url("/api/boards"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_agent_ws_auth_register_and_announcement_flow() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+
+    // 1. Yanlış token ile /ws/agent 401 dönmeli
+    let mut bad_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    bad_req
+        .headers_mut()
+        .insert("Authorization", HeaderValue::from_static("Bearer yanlis"));
+    let bad_ws = tokio_tungstenite::connect_async(bad_req).await;
+    match bad_ws {
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            assert_eq!(resp.status().as_u16(), 401);
+        }
+        other => panic!("Yanlış token için HTTP 401 bekleniyordu, gelen: {other:?}"),
+    }
+
+    // 2. Çerezsiz /ws/ui 401 dönmeli
+    let ui_unauth_req = srv.ws_url("/ws/ui").into_client_request().unwrap();
+    let ui_unauth = tokio_tungstenite::connect_async(ui_unauth_req).await;
+    match ui_unauth {
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            assert_eq!(resp.status().as_u16(), 401);
+        }
+        other => panic!("Çerezsiz /ws/ui için HTTP 401 bekleniyordu, gelen: {other:?}"),
+    }
+
+    // 3. Yönetici giriş yapar ve /ws/ui'ye bağlanır
+    let cookie = srv.login_and_get_cookie(&client).await;
+    let mut ui_req = srv.ws_url("/ws/ui").into_client_request().unwrap();
+    ui_req
+        .headers_mut()
+        .insert("Cookie", HeaderValue::from_str(&cookie).unwrap());
+    let (mut ui_ws, _) = tokio_tungstenite::connect_async(ui_req)
+        .await
+        .expect("UI WS bağlanmalı");
+
+    // 4. Doğru Bearer token ile ajan bağlanır ve Register gönderir
+    let mut agent_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws, _) = tokio_tungstenite::connect_async(agent_req)
+        .await
+        .expect("Agent WS bağlanmalı");
+
+    let register = AgentToServer::Register {
+        board_id: "board-10a".to_string(),
+        board_name: "etap-10a".to_string(),
+        hostname: "etap-10a.local".to_string(),
+        active_user: Some("ogretmen1".to_string()),
+        is_locked: false,
+        agent_version: "0.1.0".to_string(),
+    };
+    agent_ws
+        .send(Message::Text(serde_json::to_string(&register).unwrap().into()))
+        .await
+        .unwrap();
+
+    // Ajan Registered almalı
+    match next_server_to_agent(&mut agent_ws).await {
+        ServerToAgent::Registered { server_time } => assert!(!server_time.is_empty()),
+        other => panic!("Registered bekleniyordu, gelen: {other:?}"),
+    }
+
+    // UI WS BoardUpdated (online=true) almalı
+    match next_ui_event(&mut ui_ws).await {
+        UiEvent::BoardUpdated(b) => {
+            assert_eq!(b.id, "board-10a");
+            assert!(b.online);
+            assert_eq!(b.name, "etap-10a");
+        }
+        other => panic!("BoardUpdated bekleniyordu, gelen: {other:?}"),
+    }
+
+    // 5. Tahta adını güncelle (PATCH /api/boards/board-10a)
+    let rename_resp = client
+        .patch(srv.http_url("/api/boards/board-10a"))
+        .header(COOKIE, &cookie)
+        .json(&json!({ "name": "10-A Sınıfı" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rename_resp.status(), StatusCode::OK);
+    let renamed: BoardSummary = rename_resp.json().await.unwrap();
+    assert_eq!(renamed.name, "10-A Sınıfı");
+
+    match next_ui_event(&mut ui_ws).await {
+        UiEvent::BoardUpdated(b) => assert_eq!(b.name, "10-A Sınıfı"),
+        other => panic!("Rename sonrası BoardUpdated bekleniyordu, gelen: {other:?}"),
+    }
+
+    // 6. Yönetici duyuru gönderir
+    let ann_resp = client
+        .post(srv.http_url("/api/announcements"))
+        .header(COOKIE, &cookie)
+        .json(&json!({
+            "board_ids": ["board-10a"],
+            "body": "Öğretmenler odasında toplantı var.",
+            "reply_type": "FreeText",
+            "important": true,
+            "quick_replies": null
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ann_resp.status(), StatusCode::CREATED);
+    let ann_payload: Value = ann_resp.json().await.unwrap();
+    let ann: AnnouncementSummary =
+        serde_json::from_value(ann_payload["announcement"].clone()).unwrap();
+    let deliveries: Vec<DeliveryRecord> =
+        serde_json::from_value(ann_payload["deliveries"].clone()).unwrap();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].status, DeliveryStatus::Pending);
+    assert!(!ann.quick_replies.is_empty());
+
+    // UI AnnouncementCreated almalı
+    match next_ui_event(&mut ui_ws).await {
+        UiEvent::AnnouncementCreated(created) => assert_eq!(created.id, ann.id),
+        other => panic!("AnnouncementCreated bekleniyordu, gelen: {other:?}"),
+    }
+
+    // Ajan ShowAnnouncement almalı
+    match next_server_to_agent(&mut agent_ws).await {
+        ServerToAgent::ShowAnnouncement {
+            announcement_id,
+            body,
+            reply_type,
+            important,
+            quick_replies,
+            timeout_secs,
+        } => {
+            assert_eq!(announcement_id, ann.id);
+            assert_eq!(body, "Öğretmenler odasında toplantı var.");
+            assert_eq!(reply_type, ReplyType::FreeText);
+            assert!(important);
+            assert!(!quick_replies.is_empty());
+            assert_eq!(timeout_secs, 300);
+        }
+        other => panic!("ShowAnnouncement bekleniyordu, gelen: {other:?}"),
+    }
+
+    // 7. Ajan AnnouncementResult döner
+    let result_msg = AgentToServer::AnnouncementResult {
+        announcement_id: ann.id.clone(),
+        status: DeliveryStatus::Replied,
+        reply_text: Some("Geliyorum".to_string()),
+        teacher_name: Some("Ali Hoca".to_string()),
+        responded_at: "2026-12-29T12:10:00Z".to_string(),
+    };
+    agent_ws
+        .send(Message::Text(
+            serde_json::to_string(&result_msg).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+
+    // UI DeliveryUpdated almalı
+    match next_ui_event(&mut ui_ws).await {
+        UiEvent::DeliveryUpdated(d) => {
+            assert_eq!(d.announcement_id, ann.id);
+            assert_eq!(d.board_id, "board-10a");
+            assert_eq!(d.status, DeliveryStatus::Replied);
+            assert_eq!(d.reply_text.as_deref(), Some("Geliyorum"));
+            assert_eq!(d.teacher_name.as_deref(), Some("Ali Hoca"));
+        }
+        other => panic!("DeliveryUpdated bekleniyordu, gelen: {other:?}"),
+    }
+
+    // 8. GET /api/announcements/{id} güncel cevabı dönmeli
+    let detail_resp = client
+        .get(srv.http_url(&format!("/api/announcements/{}", ann.id)))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail_resp.status(), StatusCode::OK);
+    let detail_val: Value = detail_resp.json().await.unwrap();
+    let detail_deliveries: Vec<DeliveryRecord> =
+        serde_json::from_value(detail_val["deliveries"].clone()).unwrap();
+    assert_eq!(detail_deliveries[0].status, DeliveryStatus::Replied);
+    assert_eq!(detail_deliveries[0].reply_text.as_deref(), Some("Geliyorum"));
+
+    // Recent messages kontrolü
+    let recent_resp = client
+        .get(srv.http_url("/api/messages/recent"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(recent_resp.status(), StatusCode::OK);
+    let recent: Vec<String> = recent_resp.json().await.unwrap();
+    assert_eq!(recent, vec!["Öğretmenler odasında toplantı var."]);
+
+    // 9. Ajan bağlantıyı kapattığında offline olmalı
+    agent_ws.close(None).await.unwrap();
+    match next_ui_event(&mut ui_ws).await {
+        UiEvent::BoardUpdated(b) => {
+            assert_eq!(b.id, "board-10a");
+            assert!(!b.online);
+        }
+        other => panic!("Disconnect sonrası BoardUpdated bekleniyordu, gelen: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_retry_unreachable_and_csv_export_bom_escaping() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+    let cookie = srv.login_and_get_cookie(&client).await;
+
+    // 1. Önce ajan bağlanır, kayıt olur, sonra bağlantıyı keser (offline tahta oluşur)
+    let mut agent_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws, _) = tokio_tungstenite::connect_async(agent_req)
+        .await
+        .expect("Agent bağlanmalı");
+
+    let register = AgentToServer::Register {
+        board_id: "board-11b".to_string(),
+        board_name: "11-B".to_string(),
+        hostname: "etap-11b".to_string(),
+        active_user: Some("zeynep".to_string()),
+        is_locked: false,
+        agent_version: "0.1.0".to_string(),
+    };
+    agent_ws
+        .send(Message::Text(serde_json::to_string(&register).unwrap().into()))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut agent_ws).await;
+    agent_ws.close(None).await.unwrap();
+
+    // Tahtanın offline işlenmesi için kısa bekleme
+    for _ in 0..20 {
+        let boards: Vec<BoardSummary> = client
+            .get(srv.http_url("/api/boards"))
+            .header(COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if boards.iter().any(|b| b.id == "board-11b" && !b.online) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 2. Offline tahtaya duyuru gönder -> Unreachable olmalı
+    let ann_resp = client
+        .post(srv.http_url("/api/announcements"))
+        .header(COOKIE, &cookie)
+        .json(&json!({
+            "board_ids": ["board-11b"],
+            "body": "Yoklama listesini gönderiniz.",
+            "reply_type": "FreeText",
+            "important": false,
+            "quick_replies": ["Tamam"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ann_resp.status(), StatusCode::CREATED);
+    let ann_val: Value = ann_resp.json().await.unwrap();
+    let ann_id = ann_val["announcement"]["id"].as_str().unwrap().to_string();
+    let deliveries: Vec<DeliveryRecord> =
+        serde_json::from_value(ann_val["deliveries"].clone()).unwrap();
+    assert_eq!(deliveries[0].status, DeliveryStatus::Unreachable);
+
+    // 3. Ajan tekrar bağlanır ve Register gönderir
+    let mut agent_req2 = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req2.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws2, _) = tokio_tungstenite::connect_async(agent_req2)
+        .await
+        .expect("Agent tekrar bağlanmalı");
+    agent_ws2
+        .send(Message::Text(serde_json::to_string(&register).unwrap().into()))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut agent_ws2).await;
+
+    // 4. Retry çağrısı yapılır -> ajan ShowAnnouncement almalı
+    let retry_resp = client
+        .post(srv.http_url(&format!("/api/announcements/{ann_id}/retry")))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry_resp.status(), StatusCode::OK);
+    let retry_val: Value = retry_resp.json().await.unwrap();
+    let retried: Vec<DeliveryRecord> =
+        serde_json::from_value(retry_val["retried"].clone()).unwrap();
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].board_id, "board-11b");
+    assert_eq!(retried[0].status, DeliveryStatus::Pending);
+
+    match next_server_to_agent(&mut agent_ws2).await {
+        ServerToAgent::ShowAnnouncement {
+            announcement_id, ..
+        } => assert_eq!(announcement_id, ann_id),
+        other => panic!("Retry sonrası ShowAnnouncement bekleniyordu, gelen: {other:?}"),
+    }
+
+    // 5. Ajan virgül, çift tırnak ve yeni satır içeren cevap gönderir
+    let reply_with_specials = "Evet, \"listeyi\"\ngönderdim";
+    let res_msg = AgentToServer::AnnouncementResult {
+        announcement_id: ann_id.clone(),
+        status: DeliveryStatus::Replied,
+        reply_text: Some(reply_with_specials.to_string()),
+        teacher_name: Some("Zeynep, Kaya".to_string()),
+        responded_at: "2026-12-29T14:30:00Z".to_string(),
+    };
+    agent_ws2
+        .send(Message::Text(serde_json::to_string(&res_msg).unwrap().into()))
+        .await
+        .unwrap();
+
+    // DB'ye işlenmesini bekle
+    for _ in 0..20 {
+        let d: Value = client
+            .get(srv.http_url(&format!("/api/announcements/{ann_id}")))
+            .header(COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if d["deliveries"][0]["status"] == "Replied" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 6. CSV dışa aktarım kontrolü
+    let csv_resp = client
+        .get(srv.http_url(&format!("/api/announcements/{ann_id}/export.csv")))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(csv_resp.status(), StatusCode::OK);
+    let ct = csv_resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(ct.contains("text/csv"), "Content-Type: {ct}");
+    assert!(ct.contains("charset=utf-8"), "Content-Type: {ct}");
+
+    let cd = csv_resp
+        .headers()
+        .get(CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(cd, format!("attachment; filename=\"duyuru-{ann_id}.csv\""));
+
+    let bytes = csv_resp.bytes().await.unwrap();
+    assert!(
+        bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+        "CSV UTF-8 BOM ile başlamalı"
+    );
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let without_bom = text.strip_prefix('\u{FEFF}').unwrap();
+    assert!(
+        without_bom.starts_with("Sınıf,Öğretmen,Durum,Cevap,Zaman\r\n"),
+        "CSV başlığı hatalı: {without_bom:?}"
+    );
+    assert!(
+        without_bom.contains(
+            "11-B,\"Zeynep, Kaya\",Cevaplandı,\"Evet, \"\"listeyi\"\"\ngönderdim\",2026-12-29T14:30:00Z\r\n"
+        ),
+        "CSV RFC 4180 kaçışı hatalı: {without_bom:?}"
+    );
+
+    // 7. DELETE /api/boards/board-11b tahtayı siler ve geçmiş teslimatı korur
+    let del_resp = client
+        .delete(srv.http_url("/api/boards/board-11b"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+
+    let del_again = client
+        .delete(srv.http_url("/api/boards/board-11b"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_again.status(), StatusCode::NOT_FOUND);
+
+    let after_del_ann: Value = client
+        .get(srv.http_url(&format!("/api/announcements/{ann_id}")))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_del_ann["deliveries"][0]["board_name_snapshot"], "11-B");
+}

@@ -1,0 +1,459 @@
+//! Yönetici REST API uç noktaları ve CSV dışa aktarım işleyicisi.
+
+use crate::auth::{
+    build_clear_session_cookie_header, build_session_cookie_header, constant_time_eq,
+    extract_session_token, AuthenticatedAdmin,
+};
+use crate::db::DbError;
+use crate::state::AppState;
+use axum::extract::{Path, Query, State};
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use protocol::{
+    validate_announcement_body, validate_quick_replies, AnnouncementSummary, BoardSummary,
+    DeliveryRecord, ProtocolError, ReplyType, ServerToAgent, UiEvent,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashSet;
+use std::sync::Arc;
+use tracing::error;
+
+const MAX_BOARD_NAME_CHARS: usize = 100;
+
+/// REST API hata türleri.
+#[derive(Debug)]
+pub enum ApiError {
+    Unauthorized(String),
+    BadRequest(String),
+    NotFound(String),
+    Internal(String),
+}
+
+impl From<DbError> for ApiError {
+    fn from(err: DbError) -> Self {
+        error!("Veritabanı hatası: {err}");
+        ApiError::Internal("Sunucu veritabanı hatası oluştu.".to_string())
+    }
+}
+
+impl From<ProtocolError> for ApiError {
+    fn from(err: ProtocolError) -> Self {
+        ApiError::BadRequest(err.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            ApiError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
+            ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
+            ApiError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
+        };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UserResponse {
+    pub username: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenameBoardRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListAnnouncementsQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateAnnouncementRequest {
+    pub board_ids: Vec<String>,
+    pub body: String,
+    pub reply_type: ReplyType,
+    pub important: bool,
+    pub quick_replies: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnnouncementDetailResponse {
+    pub announcement: AnnouncementSummary,
+    pub deliveries: Vec<DeliveryRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RetryResponse {
+    pub retried: Vec<DeliveryRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateQuickRepliesRequest {
+    pub quick_replies: Vec<String>,
+}
+
+/// `POST /api/login`
+pub async fn login(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<LoginRequest>,
+) -> Result<Response, ApiError> {
+    let user_ok = constant_time_eq(req.username.as_bytes(), state.config.admin_user.as_bytes());
+    let pass_ok = constant_time_eq(
+        req.password.as_bytes(),
+        state.config.admin_password.as_bytes(),
+    );
+
+    if !(user_ok && pass_ok) {
+        return Err(ApiError::Unauthorized(
+            "Kullanıcı adı veya şifre hatalı.".to_string(),
+        ));
+    }
+
+    let token = state.sessions.create_session(&state.config.admin_user).await;
+    let cookie = build_session_cookie_header(&token, state.config.cookie_secure);
+    let cookie_val = HeaderValue::from_str(&cookie)
+        .map_err(|_| ApiError::Internal("Oturum çerezi oluşturulamadı.".to_string()))?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(SET_COOKIE, cookie_val);
+
+    Ok((
+        StatusCode::OK,
+        headers,
+        Json(UserResponse {
+            username: state.config.admin_user.clone(),
+        }),
+    )
+        .into_response())
+}
+
+/// `POST /api/logout`
+pub async fn logout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if let Some(token) = extract_session_token(&headers) {
+        state.sessions.remove_session(&token).await;
+    }
+
+    let clear_cookie = build_clear_session_cookie_header(state.config.cookie_secure);
+    let cookie_val = HeaderValue::from_str(&clear_cookie)
+        .map_err(|_| ApiError::Internal("Çerez temizleme başlığı oluşturulamadı.".to_string()))?;
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(SET_COOKIE, cookie_val);
+
+    Ok((StatusCode::OK, resp_headers, Json(json!({ "ok": true }))).into_response())
+}
+
+/// `GET /api/me`
+pub async fn me(AuthenticatedAdmin(username): AuthenticatedAdmin) -> Json<UserResponse> {
+    Json(UserResponse { username })
+}
+
+/// `GET /api/boards`
+pub async fn list_boards(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<BoardSummary>>, ApiError> {
+    let boards = state.db.list_boards().await?;
+    Ok(Json(boards))
+}
+
+/// `PATCH /api/boards/{id}`
+pub async fn rename_board(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameBoardRequest>,
+) -> Result<Json<BoardSummary>, ApiError> {
+    let trimmed = req.name.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::BadRequest("Tahta adı boş olamaz.".to_string()));
+    }
+    if trimmed.chars().count() > MAX_BOARD_NAME_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "Tahta adı en fazla {MAX_BOARD_NAME_CHARS} karakter olabilir."
+        )));
+    }
+
+    let updated = state
+        .db
+        .rename_board(&id, trimmed)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Tahta bulunamadı.".to_string()))?;
+
+    state.broadcast_ui(UiEvent::BoardUpdated(updated.clone()));
+    Ok(Json(updated))
+}
+
+/// `DELETE /api/boards/{id}`
+pub async fn delete_board(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let deleted = state.db.delete_board(&id).await?;
+    if !deleted {
+        return Err(ApiError::NotFound("Tahta bulunamadı.".to_string()));
+    }
+
+    state.disconnect_agent(&id).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `GET /api/announcements`
+pub async fn list_announcements(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ListAnnouncementsQuery>,
+) -> Result<Json<Vec<AnnouncementSummary>>, ApiError> {
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let announcements = state.db.list_announcements(limit).await?;
+    Ok(Json(announcements))
+}
+
+/// `POST /api/announcements`
+pub async fn create_announcement(
+    AuthenticatedAdmin(admin_user): AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateAnnouncementRequest>,
+) -> Result<(StatusCode, Json<AnnouncementDetailResponse>), ApiError> {
+    let mut seen = HashSet::new();
+    let unique_board_ids: Vec<String> = req
+        .board_ids
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+        .collect();
+
+    if unique_board_ids.is_empty() {
+        return Err(ApiError::BadRequest(
+            "En az bir hedef tahta seçilmelidir.".to_string(),
+        ));
+    }
+
+    let validated_body = validate_announcement_body(&req.body)?;
+
+    let quick_replies = match req.reply_type {
+        ReplyType::FreeText => match req.quick_replies {
+            Some(custom) => validate_quick_replies(&custom)?,
+            None => state.db.get_quick_replies().await?,
+        },
+        ReplyType::AckOnly | ReplyType::YesNo => Vec::new(),
+    };
+
+    let mut targets = Vec::with_capacity(unique_board_ids.len());
+    for board_id in &unique_board_ids {
+        let online = state.is_board_online(board_id).await;
+        targets.push((board_id.clone(), online));
+    }
+
+    let (announcement, deliveries) = state
+        .db
+        .create_announcement(
+            &validated_body,
+            req.reply_type,
+            req.important,
+            &quick_replies,
+            &admin_user,
+            &targets,
+        )
+        .await?;
+
+    let timeout_secs = announcement.reply_type.default_timeout_secs();
+    for (board_id, is_online) in &targets {
+        if *is_online {
+            state
+                .send_to_agent(
+                    board_id,
+                    ServerToAgent::ShowAnnouncement {
+                        announcement_id: announcement.id.clone(),
+                        body: announcement.body.clone(),
+                        reply_type: announcement.reply_type,
+                        important: announcement.important,
+                        quick_replies: announcement.quick_replies.clone(),
+                        timeout_secs,
+                    },
+                )
+                .await;
+        }
+    }
+
+    state.broadcast_ui(UiEvent::AnnouncementCreated(announcement.clone()));
+
+    Ok((
+        StatusCode::CREATED,
+        Json(AnnouncementDetailResponse {
+            announcement,
+            deliveries,
+        }),
+    ))
+}
+
+/// `GET /api/announcements/{id}`
+pub async fn get_announcement(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AnnouncementDetailResponse>, ApiError> {
+    let (announcement, deliveries) = state
+        .db
+        .get_announcement_with_deliveries(&id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Duyuru bulunamadı.".to_string()))?;
+
+    Ok(Json(AnnouncementDetailResponse {
+        announcement,
+        deliveries,
+    }))
+}
+
+/// `POST /api/announcements/{id}/retry`
+pub async fn retry_announcement(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<RetryResponse>, ApiError> {
+    let (announcement, _) = state
+        .db
+        .get_announcement_with_deliveries(&id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Duyuru bulunamadı.".to_string()))?;
+
+    let online_ids = state.online_board_ids().await;
+    let retried = state
+        .db
+        .mark_unreachable_for_retry(&id, &online_ids)
+        .await?;
+
+    let timeout_secs = announcement.reply_type.default_timeout_secs();
+    for delivery in &retried {
+        state
+            .send_to_agent(
+                &delivery.board_id,
+                ServerToAgent::ShowAnnouncement {
+                    announcement_id: announcement.id.clone(),
+                    body: announcement.body.clone(),
+                    reply_type: announcement.reply_type,
+                    important: announcement.important,
+                    quick_replies: announcement.quick_replies.clone(),
+                    timeout_secs,
+                },
+            )
+            .await;
+        state.broadcast_ui(UiEvent::DeliveryUpdated(delivery.clone()));
+    }
+
+    Ok(Json(RetryResponse { retried }))
+}
+
+/// `GET /api/announcements/{id}/export.csv`
+pub async fn export_announcement_csv(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (announcement, deliveries) = state
+        .db
+        .get_announcement_with_deliveries(&id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Duyuru bulunamadı.".to_string()))?;
+
+    let mut csv = String::from("\u{FEFF}Sınıf,Öğretmen,Durum,Cevap,Zaman\r\n");
+    for d in &deliveries {
+        let fields = [
+            csv_escape(&d.board_name_snapshot),
+            csv_escape(d.teacher_name.as_deref().unwrap_or("")),
+            csv_escape(d.status.label_tr()),
+            csv_escape(d.reply_text.as_deref().unwrap_or("")),
+            csv_escape(&d.updated_at),
+        ];
+        csv.push_str(&fields.join(","));
+        csv.push_str("\r\n");
+    }
+
+    let safe_id: String = announcement
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let disposition = format!("attachment; filename=\"duyuru-{safe_id}.csv\"");
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(
+        CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition)
+            .map_err(|_| ApiError::Internal("CSV başlığı oluşturulamadı.".to_string()))?,
+    );
+
+    Ok((StatusCode::OK, headers, csv).into_response())
+}
+
+/// RFC 4180 kurallarına göre CSV hücresini kaçışlar.
+pub fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\r', '\n']) {
+        let escaped = field.replace('"', "\"\"");
+        format!("\"{escaped}\"")
+    } else {
+        field.to_string()
+    }
+}
+
+/// `GET /api/messages/recent`
+pub async fn recent_messages(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<String>>, ApiError> {
+    let messages = state.db.list_recent_unique_messages(10).await?;
+    Ok(Json(messages))
+}
+
+/// `GET /api/settings/quick-replies`
+pub async fn get_quick_replies(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<String>>, ApiError> {
+    let replies = state.db.get_quick_replies().await?;
+    Ok(Json(replies))
+}
+
+/// `PUT /api/settings/quick-replies`
+pub async fn update_quick_replies(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateQuickRepliesRequest>,
+) -> Result<Json<Vec<String>>, ApiError> {
+    let validated = validate_quick_replies(&req.quick_replies)?;
+    let saved = state.db.set_quick_replies(&validated).await?;
+    Ok(Json(saved))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::csv_escape;
+
+    #[test]
+    fn test_csv_escape_rfc4180() {
+        assert_eq!(csv_escape("10-A"), "10-A");
+        assert_eq!(csv_escape("Ali, Veli"), "\"Ali, Veli\"");
+        assert_eq!(csv_escape("Evet \"tamam\""), "\"Evet \"\"tamam\"\"\"");
+        assert_eq!(csv_escape("Satır1\nSatır2"), "\"Satır1\nSatır2\"");
+        assert_eq!(csv_escape("Satır1\r\nSatır2"), "\"Satır1\r\nSatır2\"");
+    }
+}
