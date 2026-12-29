@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Frame, Layout, Margin, ProgressBar, RichText, Rounding,
+    self, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, ProgressBar, RichText,
     ScrollArea, Stroke, TextEdit, Vec2, ViewportBuilder, ViewportCommand, WindowLevel,
 };
 use protocol::{DeliveryStatus, PopupInput, PopupOutput, ReplyType, MAX_ANNOUNCEMENT_CHARS};
@@ -55,10 +55,51 @@ fn main() {
     let output_slot: Arc<Mutex<Option<PopupOutput>>> = Arc::new(Mutex::new(None));
     let output_for_app = Arc::clone(&output_slot);
 
+    #[cfg(target_os = "windows")]
+    let wgpu_options = {
+        use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+        use eframe::wgpu;
+        let mut setup = WgpuSetupCreateNew::default();
+        setup.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+            let compatible: Vec<&wgpu::Adapter> = adapters
+                .iter()
+                .filter(|a| surface.map_or(true, |s| a.is_surface_supported(s)))
+                .collect();
+            let pick: Option<&wgpu::Adapter> = compatible
+                .iter()
+                .copied()
+                .find(|a| {
+                    matches!(
+                        a.get_info().device_type,
+                        wgpu::DeviceType::DiscreteGpu
+                            | wgpu::DeviceType::IntegratedGpu
+                            | wgpu::DeviceType::VirtualGpu
+                    )
+                })
+                .or_else(|| {
+                    compatible
+                        .iter()
+                        .copied()
+                        .find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu)
+                })
+                .or_else(|| compatible.first().copied())
+                .or_else(|| adapters.first());
+            pick.cloned()
+                .ok_or_else(|| "Uygun wgpu adaptörü bulunamadı (WARP dahil)".to_string())
+        }));
+        WgpuConfiguration {
+            wgpu_setup: WgpuSetup::CreateNew(setup),
+            ..Default::default()
+        }
+    };
+
     let native_options = eframe::NativeOptions {
         centered: true,
         #[cfg(target_os = "windows")]
         renderer: eframe::Renderer::Wgpu,
+        #[cfg(target_os = "windows")]
+        wgpu_options,
         viewport: ViewportBuilder::default()
             .with_title(window_title)
             .with_inner_size(initial_size)
@@ -186,14 +227,14 @@ impl eframe::App for PopupApp {
         let accent = self.accent_color();
         let border_width = if important { 4.0_f32 } else { 2.0_f32 };
 
-        let footer_frame = Frame::none()
+        let footer_frame = Frame::NONE
             .fill(COLOR_BG)
             .stroke(Stroke::new(border_width, accent))
             .inner_margin(Margin {
-                left: 18.0,
-                right: 18.0,
-                top: 10.0,
-                bottom: 14.0,
+                left: 18,
+                right: 18,
+                top: 10,
+                bottom: 14,
             });
 
         egui::TopBottomPanel::bottom("countdown_bar")
@@ -202,10 +243,10 @@ impl eframe::App for PopupApp {
                 self.render_footer(ui, accent);
             });
 
-        let outer_frame = Frame::none()
+        let outer_frame = Frame::NONE
             .fill(COLOR_BG)
             .stroke(Stroke::new(border_width, accent))
-            .inner_margin(Margin::same(18.0));
+            .inner_margin(Margin::same(18));
 
         egui::CentralPanel::default()
             .frame(outer_frame)
@@ -237,18 +278,18 @@ impl PopupApp {
             Color32::from_rgb(235, 243, 252)
         };
 
-        Frame::none()
+        Frame::NONE
             .fill(banner_fill)
-            .rounding(Rounding::same(10.0))
+            .corner_radius(CornerRadius::same(10))
             .stroke(Stroke::new(1.5_f32, accent))
-            .inner_margin(Margin::symmetric(14.0, 10.0))
+            .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if important {
-                        Frame::none()
+                        Frame::NONE
                             .fill(COLOR_IMPORTANT)
-                            .rounding(Rounding::same(6.0))
-                            .inner_margin(Margin::symmetric(10.0, 4.0))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 4))
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new("⚠ ÖNEMLİ")
@@ -277,7 +318,7 @@ impl PopupApp {
                         .min_size(Vec2::new(44.0, 40.0))
                         .fill(COLOR_CARD)
                         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)))
-                        .rounding(Rounding::same(8.0));
+                        .corner_radius(CornerRadius::same(8));
 
                         if ui.add(close_btn).on_hover_text("Kapat").clicked() {
                             let output = self.state.dismiss();
@@ -300,11 +341,11 @@ impl PopupApp {
             ReplyType::AckOnly | ReplyType::YesNo => 150.0,
         };
 
-        Frame::none()
+        Frame::NONE
             .fill(COLOR_CARD)
-            .rounding(Rounding::same(12.0))
+            .corner_radius(CornerRadius::same(12))
             .stroke(Stroke::new(1.0_f32, border))
-            .inner_margin(Margin::same(18.0))
+            .inner_margin(Margin::same(18))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(96.0);
@@ -334,7 +375,7 @@ impl PopupApp {
                 )
                 .min_size(Vec2::new(ui.available_width(), 54.0))
                 .fill(self.accent_color())
-                .rounding(Rounding::same(10.0));
+                .corner_radius(CornerRadius::same(10));
 
                 if ui.add(ack_btn).clicked() {
                     let output = self.state.acknowledge();
@@ -353,7 +394,7 @@ impl PopupApp {
                     )
                     .min_size(Vec2::new(half_width, 56.0))
                     .fill(COLOR_SUCCESS)
-                    .rounding(Rounding::same(10.0));
+                    .corner_radius(CornerRadius::same(10));
 
                     if ui.add(yes_btn).clicked() {
                         let output = self.state.answer_yes_no(true);
@@ -370,7 +411,7 @@ impl PopupApp {
                     )
                     .min_size(Vec2::new(half_width, 56.0))
                     .fill(COLOR_DANGER)
-                    .rounding(Rounding::same(10.0));
+                    .corner_radius(CornerRadius::same(10));
 
                     if ui.add(no_btn).clicked() {
                         let output = self.state.answer_yes_no(false);
@@ -393,7 +434,7 @@ impl PopupApp {
                             .min_size(Vec2::new(110.0, 48.0))
                             .fill(COLOR_NEUTRAL_BTN)
                             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(196, 208, 222)))
-                            .rounding(Rounding::same(10.0));
+                            .corner_radius(CornerRadius::same(10));
 
                             if ui.add(btn).clicked() {
                                 if let Some(output) = self.state.submit_reply(quick) {
@@ -417,7 +458,7 @@ impl PopupApp {
                             .char_limit(MAX_ANNOUNCEMENT_CHARS)
                             .font(FontId::proportional(19.0))
                             .hint_text("Cevabınızı yazın...")
-                            .margin(Margin::symmetric(12.0, 12.0)),
+                            .margin(Margin::symmetric(12, 12)),
                     );
 
                     let enter_pressed =
@@ -437,7 +478,7 @@ impl PopupApp {
                     } else {
                         Color32::from_rgb(160, 174, 192)
                     })
-                    .rounding(Rounding::same(10.0));
+                    .corner_radius(CornerRadius::same(10));
 
                     let clicked = ui.add_enabled(can_send, send_btn).clicked();
                     if (clicked || enter_pressed) && can_send {
@@ -459,7 +500,7 @@ impl PopupApp {
             ProgressBar::new(progress)
                 .desired_height(10.0)
                 .fill(accent)
-                .rounding(Rounding::same(5.0)),
+                .corner_radius(CornerRadius::same(5)),
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
