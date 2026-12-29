@@ -61,6 +61,22 @@ const ALLOWED_POPUP_ENV_VARS: &[&str] = &[
     "XAUTHORITY",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
+    // Windows GUI / OpenGL / sistem DLL yükleyici için gerekli güvenli değişkenler
+    "SYSTEMROOT",
+    "WINDIR",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+    "USERNAME",
+    "TEMP",
+    "TMP",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "OS",
 ];
 
 impl PopupRunner for ProcessPopupRunner {

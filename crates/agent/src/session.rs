@@ -241,11 +241,13 @@ fn detect_platform_session() -> SessionInfo {
 fn detect_platform_session() -> SessionInfo {
     let active_user = std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
+        .or_else(|_| std::env::var("USERNAME"))
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
 
     let home_dir = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
