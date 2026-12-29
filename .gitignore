@@ -1,0 +1,17 @@
+# Rust
+/target/
+Cargo.lock
+
+# SQLite
+*.db
+*.db-shm
+*.db-wal
+
+# VM images & local artifacts
+vm/
+.superpowers/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
