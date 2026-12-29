@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ETAP MYS — Akıllı Tahta Duyuru Paneli</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Giriş Ekranı -->
+  <div id="login-view" class="login-wrapper hidden">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-badge">ETAP</div>
+        <div>
+          <h1>ETAP MYS</h1>
+          <p class="subtitle">Akıllı Tahta Duyuru ve Yönetim Paneli</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="login-form" novalidate>
+        <div class="field">
+          <label for="login-username">Kullanıcı Adı</label>
+          <input
+            id="login-username"
+            name="username"
+            type="text"
+            autocomplete="username"
+            placeholder="Yönetici kullanıcı adı"
+            required
+          >
+        </div>
+
+        <div class="field">
+          <label for="login-password">Şifre</label>
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Şifrenizi girin"
+            required
+          >
+        </div>
+
+        <div id="login-error" class="alert alert-error hidden" role="alert"></div>
+
+        <button id="login-submit" type="submit" class="btn btn-primary btn-block">
+          Giriş Yap
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Ana Yönetim Paneli -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-badge brand-badge-sm">ETAP</span>
+        <div class="topbar-title-group">
+          <h1 class="topbar-title">ETAP MYS</h1>
+          <span class="topbar-subtitle">Akıllı Tahta Duyuru Paneli</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div id="ws-status" class="ws-pill ws-disconnected" title="Canlı WebSocket bağlantı durumu">
+          <span class="status-dot"></span>
+          <span id="ws-status-text">Bağlanıyor...</span>
+        </div>
+        <span id="current-user" class="user-pill"></span>
+        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Çıkış Yap</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Sol Sütun: Cihaz Listesi -->
+      <section class="panel panel-boards" aria-label="Cihaz Listesi">
+        <div class="panel-header">
+          <div>
+            <h2>Cihaz Listesi</h2>
+            <p id="boards-summary" class="muted-text">0 / 0 çevrimiçi</p>
+          </div>
+          <span id="selected-count-badge" class="pill pill-info">0 seçili</span>
+        </div>
+
+        <div class="toolbar">
+          <button id="select-all-btn" type="button" class="btn btn-secondary btn-sm">Tümü</button>
+          <button id="select-online-btn" type="button" class="btn btn-secondary btn-sm">Açık</button>
+          <button id="select-clear-btn" type="button" class="btn btn-ghost btn-sm">Temizle</button>
+        </div>
+
+        <div id="boards-list" class="boards-list" role="list"></div>
+      </section>
+
+      <!-- Sağ Sütun -->
+      <div class="right-column">
+        <!-- Sağ Üst: Yeni Duyuru -->
+        <section class="panel panel-compose" aria-label="Yeni Duyuru">
+          <div class="panel-header">
+            <div>
+              <h2>Yeni Duyuru</h2>
+              <p class="muted-text">Seçili akıllı tahtalara anlık mesaj gönderin</p>
+            </div>
+            <div class="recent-picker">
+              <label for="recent-messages-select" class="sr-only">Son 10 Mesaj</label>
+              <select id="recent-messages-select" class="select-input">
+                <option value="">Son 10 Mesaj...</option>
+              </select>
+            </div>
+          </div>
+
+          <form id="announcement-form" class="compose-form" novalidate>
+            <div class="field">
+              <div class="field-label-row">
+                <label for="announcement-body">Duyuru Metni</label>
+                <span id="char-counter" class="char-counter">0 / 1000</span>
+              </div>
+              <textarea
+                id="announcement-body"
+                rows="4"
+                placeholder="Öğretmenlere iletmek istediğiniz duyuru metnini yazın..."
+              ></textarea>
+            </div>
+
+            <div class="compose-options">
+              <fieldset class="reply-type-group">
+                <legend>Cevap Türü</legend>
+                <div class="radio-row">
+                  <label class="radio-chip">
+                    <input type="radio" name="reply_type" value="AckOnly" checked>
+                    <span>Cevapsız</span>
+                  </label>
+                  <label class="radio-chip">
+                    <input type="radio" name="reply_type" value="FreeText">
+                    <span>Cevap yazılsın</span>
+                  </label>
+                  <label class="radio-chip">
+                    <input type="radio" name="reply_type" value="YesNo">
+                    <span>Evet / Hayır</span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <div class="compose-side-controls">
+                <label class="checkbox-card" for="announcement-important">
+                  <input id="announcement-important" type="checkbox">
+                  <span class="important-label">⚠ Önemli</span>
+                </label>
+
+                <button
+                  id="edit-quick-replies-btn"
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                >
+                  Hızlı cevapları düzenle
+                </button>
+              </div>
+            </div>
+
+            <div id="quick-replies-preview" class="quick-replies-preview hidden">
+              <span class="muted-text">Aktif hızlı cevaplar:</span>
+              <div id="quick-replies-chips" class="chip-list"></div>
+            </div>
+
+            <div class="compose-footer">
+              <div id="compose-hint" class="muted-text">
+                Sol listeden en az bir tahta seçin.
+              </div>
+              <button id="send-announcement-btn" type="submit" class="btn btn-primary">
+                Seçili Tahtalara Gönder
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Sağ Alt: Gönderilen Duyurular ve Canlı Cevap Tablosu -->
+        <section class="panel panel-history" aria-label="Gönderilen Duyurular ve Canlı Cevap Tablosu">
+          <div class="panel-header">
+            <div>
+              <h2>Gönderilen Duyurular ve Canlı Cevap Tablosu</h2>
+              <p class="muted-text">Son 100 duyuru ve anlık teslimat/yanıt takibi</p>
+            </div>
+            <div class="history-actions">
+              <button id="retry-btn" type="button" class="btn btn-warning btn-sm" disabled>
+                Ulaşılamayanlara Tekrar Gönder
+              </button>
+              <button id="export-csv-btn" type="button" class="btn btn-secondary btn-sm" disabled>
+                Excel'e Aktar (CSV)
+              </button>
+            </div>
+          </div>
+
+          <div class="history-split">
+            <aside class="announcements-sidebar">
+              <div id="announcements-list" class="announcements-list" role="list"></div>
+            </aside>
+
+            <div class="delivery-detail">
+              <div id="no-announcement-selected" class="empty-state">
+                Ayrıntıları ve canlı cevapları görmek için soldan bir duyuru seçin.
+              </div>
+
+              <div id="announcement-detail-content" class="detail-content hidden">
+                <div class="detail-meta-card">
+                  <div class="detail-meta-top">
+                    <span id="detail-important-badge" class="badge badge-important hidden">⚠ ÖNEMLİ</span>
+                    <span id="detail-reply-type" class="badge badge-neutral"></span>
+                    <span id="detail-meta-info" class="muted-text"></span>
+                  </div>
+                  <p id="detail-body" class="detail-body"></p>
+                </div>
+
+                <div class="summary-counters">
+                  <div class="counter-card counter-read">
+                    <span class="counter-label">Okundu</span>
+                    <strong id="count-read">0</strong>
+                  </div>
+                  <div class="counter-card counter-replied">
+                    <span class="counter-label">Cevapladı</span>
+                    <strong id="count-replied">0</strong>
+                  </div>
+                  <div class="counter-card counter-yes">
+                    <span class="counter-label">Evet</span>
+                    <strong id="count-yes">0</strong>
+                  </div>
+                  <div class="counter-card counter-no">
+                    <span class="counter-label">Hayır</span>
+                    <strong id="count-no">0</strong>
+                  </div>
+                  <div class="counter-card counter-pending">
+                    <span class="counter-label">Bekleniyor</span>
+                    <strong id="count-pending">0</strong>
+                  </div>
+                  <div class="counter-card counter-unreachable">
+                    <span class="counter-label">Ulaşılamadı</span>
+                    <strong id="count-unreachable">0</strong>
+                  </div>
+                </div>
+
+                <div class="table-wrapper">
+                  <table class="deliveries-table">
+                    <thead>
+                      <tr>
+                        <th>Sınıf</th>
+                        <th>Öğretmen</th>
+                        <th>Durum</th>
+                        <th>Cevap</th>
+                        <th>Zaman</th>
+                      </tr>
+                    </thead>
+                    <tbody id="deliveries-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal: Sınıf Adı Düzenle -->
+  <div id="rename-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="rename-modal-title">Sınıf Adını Düzenle</h3>
+        <button type="button" class="btn-icon" data-close-modal="rename-modal" aria-label="Kapat">✕</button>
+      </div>
+      <form id="rename-form" class="modal-body" novalidate>
+        <input id="rename-board-id" type="hidden">
+        <div class="field">
+          <label for="rename-board-input">Yeni Sınıf / Tahta Adı</label>
+          <input id="rename-board-input" type="text" maxlength="100" placeholder="Örn: 10-A Sınıfı" required>
+        </div>
+        <div id="rename-error" class="alert alert-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="rename-modal">İptal</button>
+          <button type="submit" class="btn btn-primary">Kaydet</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Tahta Kaldırma Onayı -->
+  <div id="delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="delete-modal-title">Tahtayı Listeden Kaldır</h3>
+        <button type="button" class="btn-icon" data-close-modal="delete-modal" aria-label="Kapat">✕</button>
+      </div>
+      <div class="modal-body">
+        <input id="delete-board-id" type="hidden">
+        <p id="delete-modal-message"></p>
+        <p class="muted-text">Geçmiş duyuru kayıtları korunur; tahta çevrimiçi ise bağlantısı sonlandırılır.</p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="delete-modal">Vazgeç</button>
+          <button id="confirm-delete-btn" type="button" class="btn btn-danger">Listeden Kaldır</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Hızlı Cevapları Düzenle -->
+  <div id="quick-replies-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 id="qr-modal-title">Hızlı Cevapları Düzenle</h3>
+        <button type="button" class="btn-icon" data-close-modal="quick-replies-modal" aria-label="Kapat">✕</button>
+      </div>
+      <form id="quick-replies-form" class="modal-body" novalidate>
+        <p class="muted-text">
+          En fazla 6 hızlı cevap ekleyebilirsiniz. Her seçenek en fazla 40 karakter olabilir.
+        </p>
+        <div id="qr-inputs-container" class="qr-inputs-list"></div>
+        <div class="qr-add-row">
+          <button id="qr-add-btn" type="button" class="btn btn-secondary btn-sm">+ Yeni Seçenek Ekle</button>
+          <span id="qr-count-info" class="muted-text">0 / 6</span>
+        </div>
+        <div id="qr-error" class="alert alert-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="quick-replies-modal">İptal</button>
+          <button type="submit" class="btn btn-primary">Kaydet</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Bildirim Alanı -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
