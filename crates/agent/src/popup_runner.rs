@@ -76,6 +76,12 @@ impl PopupRunner for ProcessPopupRunner {
                     if let (Some(uid), Some(gid)) = (session.uid, session.gid) {
                         cmd.uid(uid);
                         cmd.gid(gid);
+                        if let Some(ref home) = session.home_dir {
+                            cmd.env("HOME", home);
+                        }
+                        if let Some(ref user) = session.active_user {
+                            cmd.env("USER", user);
+                        }
                     }
                 }
             }
@@ -112,21 +118,39 @@ impl PopupRunner for ProcessPopupRunner {
                 drop(stdin);
             }
 
-            let mut stdout = child.stdout.take();
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
             let safety_timeout = Duration::from_secs(input.timeout_secs as u64 + 10);
 
             let wait_result = tokio::time::timeout(safety_timeout, async {
-                let mut stdout_buf = Vec::new();
-                if let Some(ref mut out) = stdout {
-                    let _ = out.read_to_end(&mut stdout_buf).await;
-                }
+                let read_stdout = async {
+                    let mut buf = Vec::new();
+                    if let Some(mut out) = stdout {
+                        let _ = out.read_to_end(&mut buf).await;
+                    }
+                    buf
+                };
+                let read_stderr = async {
+                    let mut buf = Vec::new();
+                    if let Some(mut err) = stderr {
+                        let _ = err.read_to_end(&mut buf).await;
+                    }
+                    buf
+                };
+                let (stdout_buf, stderr_buf) = tokio::join!(read_stdout, read_stderr);
                 let status = child.wait().await;
-                (status, stdout_buf)
+                (status, stdout_buf, stderr_buf)
             })
             .await;
 
             match wait_result {
-                Ok((Ok(_exit_status), stdout_buf)) => {
+                Ok((Ok(_exit_status), stdout_buf, stderr_buf)) => {
+                    if !stderr_buf.is_empty() {
+                        debug!(
+                            stderr = %String::from_utf8_lossy(&stderr_buf),
+                            "Popup stderr çıktısı"
+                        );
+                    }
                     match serde_json::from_slice::<PopupOutput>(&stdout_buf) {
                         Ok(output) => output,
                         Err(err) => {
@@ -141,7 +165,7 @@ impl PopupRunner for ProcessPopupRunner {
                         }
                     }
                 }
-                Ok((Err(err), _)) => {
+                Ok((Err(err), _, _)) => {
                     warn!("Popup süreci bekleme hatası: {err}");
                     PopupOutput {
                         status: DeliveryStatus::Dismissed,

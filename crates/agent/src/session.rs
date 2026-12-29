@@ -10,6 +10,7 @@ pub struct SessionInfo {
     pub is_locked: bool,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
+    pub home_dir: Option<String>,
     pub display: Option<String>,
     pub xauthority: Option<String>,
     pub xdg_runtime_dir: Option<String>,
@@ -229,6 +230,7 @@ fn detect_platform_session() -> SessionInfo {
         is_locked: active.locked_hint,
         uid,
         gid,
+        home_dir: home.map(str::to_string),
         display,
         xauthority,
         xdg_runtime_dir,
@@ -243,10 +245,16 @@ fn detect_platform_session() -> SessionInfo {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
 
+    let home_dir = std::env::var("HOME")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+
     SessionInfo {
         teacher_name: active_user.clone(),
         active_user,
         is_locked: false,
+        home_dir,
         ..Default::default()
     }
 }

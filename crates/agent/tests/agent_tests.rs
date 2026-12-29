@@ -367,3 +367,48 @@ fn test_detect_session_simulation_flags() {
         assert_eq!(locked.teacher_name.as_deref(), Some("Fatma Kaya"));
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_process_popup_runner_drains_large_stderr_without_deadlock() {
+    use agent::popup_runner::ProcessPopupRunner;
+    use std::os::unix::fs::PermissionsExt;
+
+    let script_path = std::env::temp_dir().join(format!(
+        "etap-mys-stderr-test-{}.sh",
+        std::process::id()
+    ));
+    let script_content = "\
+#!/bin/sh
+cat >/dev/null
+head -c 262144 /dev/zero | tr '\\0' 'E' >&2
+printf '{\"status\":\"Read\",\"reply_text\":null}'
+";
+    std::fs::write(&script_path, script_content).expect("test betiği yazılmalı");
+    let mut perms = std::fs::metadata(&script_path)
+        .expect("metadata okunmalı")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms).expect("çalıştırma izni verilmeli");
+
+    let runner = ProcessPopupRunner::new(script_path.clone());
+    let input = PopupInput {
+        announcement_id: "ann-stderr".to_string(),
+        body: "Test".to_string(),
+        reply_type: ReplyType::AckOnly,
+        important: false,
+        quick_replies: vec![],
+        timeout_secs: 2,
+    };
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.run(input, SessionInfo::default()),
+    )
+    .await
+    .expect("büyük stderr çıktısı deadlock oluşturmamalı");
+
+    let _ = std::fs::remove_file(&script_path);
+    assert_eq!(output.status, DeliveryStatus::Read);
+    assert_eq!(output.reply_text, None);
+}
