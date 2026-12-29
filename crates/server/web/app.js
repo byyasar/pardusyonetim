@@ -32,6 +32,7 @@
     deliveries: [],
     recentMessages: [],
     quickReplies: [],
+    disabledQuickReplies: new Set(),
     ws: null,
     wsReconnectTimer: null,
     wsBackoffMs: 1000,
@@ -589,9 +590,26 @@
     }
 
     for (const qr of state.quickReplies) {
-      const chip = document.createElement("span");
-      chip.className = "qr-chip";
-      chip.textContent = qr;
+      const isChecked = !state.disabledQuickReplies.has(qr);
+      const chip = document.createElement("label");
+      chip.className = `qr-chip qr-chip-toggle${isChecked ? " is-checked" : ""}`;
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = isChecked;
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) {
+          state.disabledQuickReplies.delete(qr);
+        } else {
+          state.disabledQuickReplies.add(qr);
+        }
+        chip.classList.toggle("is-checked", checkbox.checked);
+      });
+
+      const labelText = document.createElement("span");
+      labelText.textContent = qr;
+
+      chip.append(checkbox, labelText);
       dom.quickRepliesChips.appendChild(chip);
     }
   }
@@ -644,6 +662,11 @@
       return;
     }
 
+    const activeQuickReplies =
+      replyType === "FreeText"
+        ? state.quickReplies.filter((qr) => !state.disabledQuickReplies.has(qr))
+        : null;
+
     dom.sendAnnouncementBtn.disabled = true;
     try {
       const result = await apiRequest("/api/announcements", {
@@ -653,7 +676,7 @@
           body,
           reply_type: replyType,
           important,
-          quick_replies: replyType === "FreeText" ? state.quickReplies : null,
+          quick_replies: activeQuickReplies,
         }),
       });
 
