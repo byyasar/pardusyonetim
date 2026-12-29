@@ -6,28 +6,47 @@
 
 mod audio;
 mod state;
+#[cfg(target_os = "windows")]
+mod win32_ui;
 
 use std::io::{self, Read, Write};
+use protocol::{PopupInput, PopupOutput};
+
+#[cfg(not(target_os = "windows"))]
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_os = "windows"))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "windows"))]
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, ProgressBar, RichText,
     ScrollArea, Stroke, TextEdit, Vec2, ViewportBuilder, ViewportCommand, WindowLevel,
 };
-use protocol::{DeliveryStatus, PopupInput, PopupOutput, ReplyType, MAX_ANNOUNCEMENT_CHARS};
+#[cfg(not(target_os = "windows"))]
+use protocol::{DeliveryStatus, ReplyType, MAX_ANNOUNCEMENT_CHARS};
 
+#[cfg(not(target_os = "windows"))]
 use crate::state::PopupState;
 
+#[cfg(not(target_os = "windows"))]
 const COLOR_BG: Color32 = Color32::from_rgb(248, 250, 252);
+#[cfg(not(target_os = "windows"))]
 const COLOR_CARD: Color32 = Color32::WHITE;
+#[cfg(not(target_os = "windows"))]
 const COLOR_TEXT: Color32 = Color32::from_rgb(22, 28, 38);
+#[cfg(not(target_os = "windows"))]
 const COLOR_MUTED: Color32 = Color32::from_rgb(90, 102, 118);
+#[cfg(not(target_os = "windows"))]
 const COLOR_PRIMARY: Color32 = Color32::from_rgb(24, 90, 157);
+#[cfg(not(target_os = "windows"))]
 const COLOR_IMPORTANT: Color32 = Color32::from_rgb(217, 56, 36);
+#[cfg(not(target_os = "windows"))]
 const COLOR_IMPORTANT_BG: Color32 = Color32::from_rgb(254, 242, 240);
+#[cfg(not(target_os = "windows"))]
 const COLOR_SUCCESS: Color32 = Color32::from_rgb(26, 135, 84);
+#[cfg(not(target_os = "windows"))]
 const COLOR_DANGER: Color32 = Color32::from_rgb(192, 57, 43);
+#[cfg(not(target_os = "windows"))]
 const COLOR_NEUTRAL_BTN: Color32 = Color32::from_rgb(232, 238, 245);
 
 fn main() {
@@ -41,6 +60,26 @@ fn main() {
 
     audio::play_alert_sound(input.important);
 
+    #[cfg(target_os = "windows")]
+    let final_output = match win32_ui::run_windows_popup(input) {
+        Ok(out) => out,
+        Err(err) => {
+            eprintln!("ETAP MYS popup pencere hatası: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let final_output = run_egui_popup(input);
+
+    if let Err(err) = write_popup_output(&final_output) {
+        eprintln!("ETAP MYS popup çıkış yazma hatası: {err}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_egui_popup(input: PopupInput) -> PopupOutput {
     let window_title = if input.important {
         "⚠ ÖNEMLİ DUYURU — ETAP MYS"
     } else {
@@ -55,51 +94,8 @@ fn main() {
     let output_slot: Arc<Mutex<Option<PopupOutput>>> = Arc::new(Mutex::new(None));
     let output_for_app = Arc::clone(&output_slot);
 
-    #[cfg(target_os = "windows")]
-    let wgpu_options = {
-        use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-        use eframe::wgpu;
-        let mut setup = WgpuSetupCreateNew::default();
-        setup.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::GL;
-        setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
-            let compatible: Vec<&wgpu::Adapter> = adapters
-                .iter()
-                .filter(|a| surface.map_or(true, |s| a.is_surface_supported(s)))
-                .collect();
-            let pick: Option<&wgpu::Adapter> = compatible
-                .iter()
-                .copied()
-                .find(|a| {
-                    matches!(
-                        a.get_info().device_type,
-                        wgpu::DeviceType::DiscreteGpu
-                            | wgpu::DeviceType::IntegratedGpu
-                            | wgpu::DeviceType::VirtualGpu
-                    )
-                })
-                .or_else(|| {
-                    compatible
-                        .iter()
-                        .copied()
-                        .find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu)
-                })
-                .or_else(|| compatible.first().copied())
-                .or_else(|| adapters.first());
-            pick.cloned()
-                .ok_or_else(|| "Uygun wgpu adaptörü bulunamadı (WARP dahil)".to_string())
-        }));
-        WgpuConfiguration {
-            wgpu_setup: WgpuSetup::CreateNew(setup),
-            ..Default::default()
-        }
-    };
-
     let native_options = eframe::NativeOptions {
         centered: true,
-        #[cfg(target_os = "windows")]
-        renderer: eframe::Renderer::Wgpu,
-        #[cfg(target_os = "windows")]
-        wgpu_options,
         viewport: ViewportBuilder::default()
             .with_title(window_title)
             .with_inner_size(initial_size)
@@ -122,19 +118,14 @@ fn main() {
         std::process::exit(1);
     }
 
-    let final_output = output_slot
+    output_slot
         .lock()
         .ok()
         .and_then(|mut guard| guard.take())
         .unwrap_or(PopupOutput {
             status: DeliveryStatus::Dismissed,
             reply_text: None,
-        });
-
-    if let Err(err) = write_popup_output(&final_output) {
-        eprintln!("ETAP MYS popup çıkış yazma hatası: {err}");
-        std::process::exit(1);
-    }
+        })
 }
 
 fn read_popup_input() -> Result<PopupInput, String> {
@@ -157,6 +148,7 @@ fn write_popup_output(output: &PopupOutput) -> io::Result<()> {
     stdout.flush()
 }
 
+#[cfg(not(target_os = "windows"))]
 fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::light();
     visuals.panel_fill = COLOR_BG;
@@ -165,6 +157,7 @@ fn configure_visuals(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 }
 
+#[cfg(not(target_os = "windows"))]
 struct PopupApp {
     state: PopupState,
     started_at: Instant,
@@ -173,6 +166,7 @@ struct PopupApp {
     closing: bool,
 }
 
+#[cfg(not(target_os = "windows"))]
 impl PopupApp {
     fn new(input: PopupInput, output_slot: Arc<Mutex<Option<PopupOutput>>>) -> Self {
         Self {
@@ -206,6 +200,7 @@ impl PopupApp {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 impl eframe::App for PopupApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Pencere işletim sistemi kapatma düğmesiyle kapatılırsa Dismissed olarak kaydet.
@@ -264,6 +259,7 @@ impl eframe::App for PopupApp {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 impl PopupApp {
     fn render_header(
         &mut self,
