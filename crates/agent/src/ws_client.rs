@@ -9,9 +9,9 @@ use crate::voice_player::VoicePlayer;
 use futures_util::{SinkExt, StreamExt};
 use protocol::{AgentToServer, PopupInput, ServerToAgent};
 use rand::Rng;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
@@ -48,12 +48,19 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         env!("CARGO_PKG_VERSION").to_string(),
         tray_cmd_tx,
     );
-    // İlk durum dosyasını (/run/etap-mys/status.json) hemen oluştur
-    tray.update(|_| {});
+    let live_server_url = Arc::new(RwLock::new(config.server_url.clone()));
+    let reconnect_notify = Arc::new(Notify::new());
+
+    // İlk durum dosyasını (/run/etap-mys/status.json) mevcut sunucu adresiyle hemen oluştur
+    tray.update(|s| {
+        s.server_url = config.server_url.clone();
+    });
 
     // Arka plan güncelleme ve sistem tepsisi komut işçisi
     let upd_cfg = config.clone();
     let upd_tray = tray.clone();
+    let upd_url = Arc::clone(&live_server_url);
+    let upd_reconnect = Arc::clone(&reconnect_notify);
     tokio::spawn(async move {
         let current_version = env!("CARGO_PKG_VERSION");
         let mut periodic = tokio::time::interval(Duration::from_secs(600));
@@ -62,37 +69,89 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         ipc_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // İlk kontrolü 5 sn sonra yap (bağlantı oturduktan sonra)
         tokio::time::sleep(Duration::from_secs(5)).await;
-        run_update_check(&upd_cfg, current_version, &upd_tray, false).await;
+        let cur_url = upd_url.read().map(|g| g.clone()).unwrap_or_else(|_| upd_cfg.server_url.clone());
+        run_update_check(&cur_url, &upd_cfg.token, current_version, &upd_tray, false).await;
         periodic.tick().await;
 
         loop {
             tokio::select! {
                 _ = periodic.tick() => {
-                    run_update_check(&upd_cfg, current_version, &upd_tray, false).await;
+                    let cur_url = upd_url.read().map(|g| g.clone()).unwrap_or_else(|_| upd_cfg.server_url.clone());
+                    run_update_check(&cur_url, &upd_cfg.token, current_version, &upd_tray, false).await;
                 }
                 _ = ipc_poll.tick() => {
                     if let Some(cmd) = crate::tray_ipc::poll_ipc_command() {
+                        let cur_url = upd_url.read().map(|g| g.clone()).unwrap_or_else(|_| upd_cfg.server_url.clone());
                         match cmd {
                             TrayCommand::CheckUpdate => {
-                                run_update_check(&upd_cfg, current_version, &upd_tray, true).await;
+                                run_update_check(&cur_url, &upd_cfg.token, current_version, &upd_tray, true).await;
                             }
                             TrayCommand::ApplyUpdate => {
-                                run_apply_update(&upd_cfg, &upd_tray).await;
+                                run_apply_update(&cur_url, &upd_cfg.token, &upd_tray).await;
                             }
                             TrayCommand::QuitWithPassword(pw) => {
-                                handle_verified_quit(&upd_cfg, &upd_tray, pw, false).await;
+                                handle_verified_quit(&cur_url, &upd_cfg.token, &upd_tray, pw, false).await;
                             }
-                            TrayCommand::Quit => {}
+                            TrayCommand::ChangeServer { new_server_url, password } => {
+                                handle_change_server(
+                                    &cur_url,
+                                    &upd_cfg.token,
+                                    &new_server_url,
+                                    &password,
+                                    &upd_tray,
+                                    &upd_url,
+                                    &upd_reconnect,
+                                    false,
+                                )
+                                .await;
+                            }
+                            TrayCommand::Quit | TrayCommand::OpenServerSettings => {}
                         }
                     }
                 }
                 cmd = tray_cmd_rx.recv() => {
+                    let cur_url = upd_url.read().map(|g| g.clone()).unwrap_or_else(|_| upd_cfg.server_url.clone());
                     match cmd {
                         Some(TrayCommand::CheckUpdate) => {
-                            run_update_check(&upd_cfg, current_version, &upd_tray, true).await;
+                            run_update_check(&cur_url, &upd_cfg.token, current_version, &upd_tray, true).await;
                         }
                         Some(TrayCommand::ApplyUpdate) => {
-                            run_apply_update(&upd_cfg, &upd_tray).await;
+                            run_apply_update(&cur_url, &upd_cfg.token, &upd_tray).await;
+                        }
+                        Some(TrayCommand::OpenServerSettings) => {
+                            let url_for_prompt = cur_url.clone();
+                            let prompted = tokio::task::spawn_blocking(move || {
+                                let pw = crate::exit_auth::prompt_admin_password()?;
+                                let addr = crate::exit_auth::prompt_server_address(&url_for_prompt)?;
+                                Some((addr, pw))
+                            })
+                            .await;
+                            if let Ok(Some((new_server_url, password))) = prompted {
+                                handle_change_server(
+                                    &cur_url,
+                                    &upd_cfg.token,
+                                    &new_server_url,
+                                    &password,
+                                    &upd_tray,
+                                    &upd_url,
+                                    &upd_reconnect,
+                                    true,
+                                )
+                                .await;
+                            }
+                        }
+                        Some(TrayCommand::ChangeServer { new_server_url, password }) => {
+                            handle_change_server(
+                                &cur_url,
+                                &upd_cfg.token,
+                                &new_server_url,
+                                &password,
+                                &upd_tray,
+                                &upd_url,
+                                &upd_reconnect,
+                                false,
+                            )
+                            .await;
                         }
                         Some(TrayCommand::Quit) => {
                             if let Ok(Some(pw)) = tokio::task::spawn_blocking(
@@ -100,11 +159,11 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
                             )
                             .await
                             {
-                                handle_verified_quit(&upd_cfg, &upd_tray, pw, true).await;
+                                handle_verified_quit(&cur_url, &upd_cfg.token, &upd_tray, pw, true).await;
                             }
                         }
                         Some(TrayCommand::QuitWithPassword(pw)) => {
-                            handle_verified_quit(&upd_cfg, &upd_tray, pw, false).await;
+                            handle_verified_quit(&cur_url, &upd_cfg.token, &upd_tray, pw, false).await;
                         }
                         None => break,
                     }
@@ -125,14 +184,19 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
     let mut attempt: u32 = 0;
 
     loop {
+        let mut active_cfg = config.clone();
+        if let Ok(url) = live_server_url.read() {
+            active_cfg.server_url = url.clone();
+        }
         match connect_and_run(
-            &config,
+            &active_cfg,
             &queue,
             &voice_player,
             &tray,
             &outgoing_tx,
             &mut outgoing_rx,
             &mut pending_outgoing,
+            &reconnect_notify,
         )
         .await
         {
@@ -150,18 +214,25 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
 
         let delay = backoff_delay(attempt);
         info!(delay_ms = delay.as_millis() as u64, "Yeniden bağlantı bekleniyor");
-        tokio::time::sleep(delay).await;
-        attempt = attempt.saturating_add(1);
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {
+                attempt = attempt.saturating_add(1);
+            }
+            _ = reconnect_notify.notified() => {
+                attempt = 0;
+            }
+        }
     }
 }
 
 async fn run_update_check(
-    config: &AgentConfig,
+    server_url: &str,
+    token: &str,
     current_version: &str,
     tray: &TrayHandle,
     user_initiated: bool,
 ) {
-    match updater::check_for_update(&config.server_url, &config.token, current_version).await {
+    match updater::check_for_update(server_url, token, current_version).await {
         Ok(Some(info)) => {
             info!(
                 latest = %info.latest_version,
@@ -195,7 +266,8 @@ async fn run_update_check(
 }
 
 async fn handle_verified_quit(
-    config: &AgentConfig,
+    server_url: &str,
+    token: &str,
     tray: &TrayHandle,
     password: String,
     show_dialog: bool,
@@ -203,7 +275,7 @@ async fn handle_verified_quit(
     tray.update(|s| {
         s.last_note = Some("Doğrulanıyor...".to_string());
     });
-    match updater::verify_admin_password(&config.server_url, &config.token, &password).await {
+    match updater::verify_admin_password(server_url, token, &password).await {
         Ok(true) => {
             info!("Yönetici parolası doğrulandı, ajan kapatılıyor.");
             tray.update(|s| {
@@ -248,7 +320,102 @@ async fn handle_verified_quit(
     }
 }
 
-async fn run_apply_update(config: &AgentConfig, tray: &TrayHandle) {
+#[allow(clippy::too_many_arguments)]
+async fn handle_change_server(
+    current_url: &str,
+    token: &str,
+    new_raw_url: &str,
+    password: &str,
+    tray: &TrayHandle,
+    live_server_url: &Arc<RwLock<String>>,
+    reconnect_notify: &Arc<Notify>,
+    show_dialog: bool,
+) {
+    tray.update(|s| {
+        s.last_note = Some("Doğrulanıyor...".to_string());
+    });
+
+    let normalized = match crate::config::normalize_server_url(new_raw_url) {
+        Ok(u) => u,
+        Err(err) => {
+            let msg = format!("Ayar hatası: {err}");
+            tray.update(|s| s.last_note = Some(msg.clone()));
+            if show_dialog {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::exit_auth::show_error_dialog(&msg);
+                })
+                .await;
+            }
+            return;
+        }
+    };
+
+    // Önce mevcut sunucuda parolayı doğrula; mevcut sunucuya ulaşılamıyorsa yeni sunucuda doğrula
+    let verified = match updater::verify_admin_password(current_url, token, password).await {
+        Ok(ok) => Ok(ok),
+        Err(_) => updater::verify_admin_password(&normalized, token, password).await,
+    };
+
+    match verified {
+        Ok(true) => {
+            if let Err(err) = crate::config::persist_server_url(&normalized) {
+                warn!("Yeni sunucu adresi diske yazılamadı: {err}");
+                let msg = format!("Ayar hatası: {err}");
+                tray.update(|s| s.last_note = Some(msg.clone()));
+                if show_dialog {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::exit_auth::show_error_dialog(&msg);
+                    })
+                    .await;
+                }
+                return;
+            }
+
+            if let Ok(mut guard) = live_server_url.write() {
+                *guard = normalized.clone();
+            }
+            info!(new_server_url = %normalized, "Ana PC (sunucu) adresi yönetici tarafından güncellendi");
+            tray.update(|s| {
+                s.server_url = normalized.clone();
+                s.last_note = Some("Sunucu güncellendi".to_string());
+            });
+            reconnect_notify.notify_waiters();
+
+            if show_dialog {
+                let info_msg = format!(
+                    "Ana PC adresi güncellendi ve bağlantı yenileniyor:\n{normalized}"
+                );
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::exit_auth::show_info_dialog(&info_msg);
+                })
+                .await;
+            }
+        }
+        Ok(false) => {
+            warn!("Sunucu ayarı değişikliği reddedildi: yönetici parolası hatalı.");
+            tray.update(|s| s.last_note = Some("Parola hatalı".to_string()));
+            if show_dialog {
+                let _ = tokio::task::spawn_blocking(|| {
+                    crate::exit_auth::show_error_dialog("Yönetici parolası hatalı!");
+                })
+                .await;
+            }
+        }
+        Err(err) => {
+            warn!("Sunucu ayarı doğrulaması başarısız: {err}");
+            tray.update(|s| s.last_note = Some("Doğrulama başarısız".to_string()));
+            if show_dialog {
+                let msg = format!("Sunucu doğrulaması yapılamadı: {err}");
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::exit_auth::show_error_dialog(&msg);
+                })
+                .await;
+            }
+        }
+    }
+}
+
+async fn run_apply_update(server_url: &str, token: &str, tray: &TrayHandle) {
     let Some(update_info) = tray.snapshot().available_update else {
         return;
     };
@@ -258,7 +425,7 @@ async fn run_apply_update(config: &AgentConfig, tray: &TrayHandle) {
         s.last_note = None;
     });
 
-    match updater::download_and_verify_update(&config.server_url, &config.token, &update_info).await
+    match updater::download_and_verify_update(server_url, token, &update_info).await
     {
         Ok(path) => match updater::apply_downloaded_update(&path).await {
             Ok(should_exit) => {
@@ -289,6 +456,7 @@ async fn run_apply_update(config: &AgentConfig, tray: &TrayHandle) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect_and_run(
     config: &AgentConfig,
     queue: &AnnouncementQueue,
@@ -297,6 +465,7 @@ async fn connect_and_run(
     outgoing_tx: &mpsc::UnboundedSender<AgentToServer>,
     outgoing_rx: &mut mpsc::UnboundedReceiver<AgentToServer>,
     pending_outgoing: &mut Option<AgentToServer>,
+    reconnect_notify: &Notify,
 ) -> Result<(), String> {
     let mut request = config
         .server_url
@@ -349,6 +518,10 @@ async fn connect_and_run(
 
     loop {
         tokio::select! {
+            _ = reconnect_notify.notified() => {
+                info!("Sunucu adresi değişti, bağlantı yeni Ana PC'ye aktarılıyor.");
+                break;
+            }
             _ = heartbeat.tick() => {
                 let session = detect_session(config);
                 let hb = AgentToServer::Heartbeat {

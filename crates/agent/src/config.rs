@@ -92,9 +92,10 @@ impl AgentConfig {
             .filter(|v| !v.is_empty());
 
         let popup_bin = args.popup_bin.unwrap_or_else(resolve_default_popup_bin);
+        let server_url = load_persisted_server_url().unwrap_or(args.server_url);
 
         Self {
-            server_url: args.server_url,
+            server_url,
             token: args.token,
             board_id,
             board_name,
@@ -104,6 +105,131 @@ impl AgentConfig {
             simulate_locked: args.simulate_locked,
             simulate_no_session: args.simulate_no_session,
         }
+    }
+}
+
+/// Kullanıcının girdiği IP/adres bilgisini geçerli `ws://.../ws/agent` biçimine dönüştürür.
+pub fn normalize_server_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Sunucu adresi boş olamaz.".to_string());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("Sunucu adresi boşluk içeremez.".to_string());
+    }
+
+    let with_scheme = if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if trimmed.starts_with("ws://") || trimmed.starts_with("wss://") {
+        trimmed.to_string()
+    } else {
+        format!("ws://{trimmed}")
+    };
+
+    let (scheme, rest) = if let Some(r) = with_scheme.strip_prefix("wss://") {
+        ("wss://", r)
+    } else if let Some(r) = with_scheme.strip_prefix("ws://") {
+        ("ws://", r)
+    } else {
+        return Err("Geçersiz sunucu adresi.".to_string());
+    };
+
+    let (host_port, path) = match rest.split_once('/') {
+        Some((hp, p)) => (hp, format!("/{p}")),
+        None => (rest, "/ws/agent".to_string()),
+    };
+
+    if host_port.is_empty() {
+        return Err("Geçersiz Ana PC adresi.".to_string());
+    }
+
+    let host_with_port = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{host_port}:8080")
+    };
+
+    let final_path = if path == "/" || path.is_empty() {
+        "/ws/agent".to_string()
+    } else {
+        path
+    };
+
+    Ok(format!("{scheme}{host_with_port}{final_path}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn windows_server_conf_path() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("etap-mys-server.conf")))
+}
+
+/// Windows/macOS'ta yerel `etap-mys-server.conf` dosyasına kaydedilmiş sunucu adresini okur.
+/// (Linux'ta `systemd` doğrudan `/etc/etap-mys/agent.env` dosyasını ortam değişkeni olarak yükler.)
+pub fn load_persisted_server_url() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        None
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = windows_server_conf_path()?;
+        let content = fs::read_to_string(path).ok()?;
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+}
+
+/// Yeni Ana PC (sunucu) adresini platformun kalıcı yapılandırma dosyasına yazar.
+pub fn persist_server_url(new_url: &str) -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let env_path = PathBuf::from("/etc/etap-mys/agent.env");
+        if let Some(parent) = env_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Yapılandırma dizini oluşturulamadı: {e}"))?;
+        }
+        let existing = fs::read_to_string(&env_path).unwrap_or_default();
+        let mut found = false;
+        let mut lines: Vec<String> = existing
+            .lines()
+            .map(|line| {
+                if line.trim_start().starts_with("SERVER_URL=") {
+                    found = true;
+                    format!("SERVER_URL={new_url}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        if !found {
+            lines.push(format!("SERVER_URL={new_url}"));
+        }
+        let mut content = lines.join("\n");
+        content.push('\n');
+        fs::write(&env_path, content)
+            .map_err(|e| format!("/etc/etap-mys/agent.env yazılamadı: {e}"))?;
+        let _ = fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600));
+        Ok(env_path)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = windows_server_conf_path()
+            .ok_or_else(|| "Yapılandırma dosyası yolu çözülemedi".to_string())?;
+        fs::write(&path, format!("{new_url}\n"))
+            .map_err(|e| format!("Sunucu ayar dosyası yazılamadı: {e}"))?;
+        Ok(path)
     }
 }
 
@@ -148,4 +274,34 @@ fn resolve_or_create_board_id() -> String {
     }
     let _ = fs::write(&id_path, &new_id);
     new_id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_server_url() {
+        assert_eq!(
+            normalize_server_url("192.168.1.133").unwrap(),
+            "ws://192.168.1.133:8080/ws/agent"
+        );
+        assert_eq!(
+            normalize_server_url("192.168.1.133:9000").unwrap(),
+            "ws://192.168.1.133:9000/ws/agent"
+        );
+        assert_eq!(
+            normalize_server_url("http://192.168.1.133:8080").unwrap(),
+            "ws://192.168.1.133:8080/ws/agent"
+        );
+        assert_eq!(
+            normalize_server_url("https://mys.okul.local").unwrap(),
+            "wss://mys.okul.local:8080/ws/agent"
+        );
+        assert_eq!(
+            normalize_server_url("ws://10.0.0.5:8080/ws/agent").unwrap(),
+            "ws://10.0.0.5:8080/ws/agent"
+        );
+        assert!(normalize_server_url("   ").is_err());
+    }
 }

@@ -14,6 +14,11 @@ use tokio::sync::mpsc;
 pub enum TrayCommand {
     CheckUpdate,
     ApplyUpdate,
+    OpenServerSettings,
+    ChangeServer {
+        new_server_url: String,
+        password: String,
+    },
     Quit,
     QuitWithPassword(String),
 }
@@ -24,6 +29,8 @@ pub struct TraySnapshot {
     pub connected: bool,
     pub board_name: String,
     pub current_version: String,
+    #[serde(default)]
+    pub server_url: String,
     pub available_update: Option<UpdateCheckResponse>,
     pub updating: bool,
     pub last_note: Option<String>,
@@ -35,6 +42,7 @@ impl TraySnapshot {
             connected: false,
             board_name,
             current_version,
+            server_url: String::new(),
             available_update: None,
             updating: false,
             last_note: None,
@@ -220,6 +228,7 @@ mod win32_tray {
     const MENU_CHECK_UPDATE: usize = 3002;
     const MENU_APPLY_UPDATE: usize = 3003;
     const MENU_QUIT: usize = 3004;
+    const MENU_SERVER_SETTINGS: usize = 3005;
 
     struct WinTrayCtx {
         state: Arc<RwLock<TraySnapshot>>,
@@ -363,6 +372,12 @@ mod win32_tray {
             MENU_CHECK_UPDATE,
             to_wide("Güncellemeleri Kontrol Et").as_ptr(),
         );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SERVER_SETTINGS,
+            to_wide("Ana PC (Sunucu) Ayarı...").as_ptr(),
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, MENU_QUIT, to_wide("Çıkış").as_ptr());
 
@@ -411,6 +426,9 @@ mod win32_tray {
                         }
                         MENU_APPLY_UPDATE => {
                             let _ = ctx.cmd_tx.send(TrayCommand::ApplyUpdate);
+                        }
+                        MENU_SERVER_SETTINGS => {
+                            let _ = ctx.cmd_tx.send(TrayCommand::OpenServerSettings);
                         }
                         MENU_QUIT => {
                             let _ = ctx.cmd_tx.send(TrayCommand::Quit);
@@ -613,6 +631,14 @@ mod linux_tray {
                 ..Default::default()
             }));
 
+            items.push(MenuItem::Standard(StandardItem {
+                label: "Ana PC (Sunucu) Ayarı...".to_string(),
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.cmd_tx.send(TrayCommand::OpenServerSettings);
+                }),
+                ..Default::default()
+            }));
+
             items.push(MenuItem::Separator);
             items.push(MenuItem::Standard(StandardItem {
                 label: "Çıkış".to_string(),
@@ -704,6 +730,26 @@ pub async fn run_tray_only() {
                                 })
                                 .await;
                             }
+                            Some("Sunucu güncellendi") if waiting_quit_result => {
+                                waiting_quit_result = false;
+                                let url = snap.server_url.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::exit_auth::show_info_dialog(&format!(
+                                        "Ana PC adresi güncellendi ve bağlantı yenileniyor:\n{url}"
+                                    ));
+                                })
+                                .await;
+                            }
+                            Some(note)
+                                if waiting_quit_result && note.starts_with("Ayar hatası:") =>
+                            {
+                                waiting_quit_result = false;
+                                let msg = note.to_string();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::exit_auth::show_error_dialog(&msg);
+                                })
+                                .await;
+                            }
                             _ => {}
                         }
                     }
@@ -713,6 +759,22 @@ pub async fn run_tray_only() {
             }
             cmd = cmd_rx.recv() => {
                 match cmd {
+                    Some(TrayCommand::OpenServerSettings) => {
+                        let current_url = tray.snapshot().server_url;
+                        let result = tokio::task::spawn_blocking(move || {
+                            let pw = crate::exit_auth::prompt_admin_password()?;
+                            let url = crate::exit_auth::prompt_server_address(&current_url)?;
+                            Some((url, pw))
+                        })
+                        .await;
+                        if let Ok(Some((new_server_url, password))) = result {
+                            waiting_quit_result = true;
+                            crate::tray_ipc::send_ipc_command(TrayCommand::ChangeServer {
+                                new_server_url,
+                                password,
+                            });
+                        }
+                    }
                     Some(TrayCommand::Quit) => {
                         if let Ok(Some(password)) = tokio::task::spawn_blocking(
                             crate::exit_auth::prompt_admin_password,

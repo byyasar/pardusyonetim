@@ -46,7 +46,11 @@ pub fn send_ipc_command(cmd: TrayCommand) {
         TrayCommand::CheckUpdate => ("check", "check".to_string()),
         TrayCommand::ApplyUpdate => ("apply", "apply".to_string()),
         TrayCommand::QuitWithPassword(pw) => ("quit", format!("quit\n{pw}")),
-        TrayCommand::Quit => return,
+        TrayCommand::ChangeServer {
+            new_server_url,
+            password,
+        } => ("server", format!("server\n{new_server_url}\n{password}")),
+        TrayCommand::Quit | TrayCommand::OpenServerSettings => return,
     };
     let path = Path::new(CMD_DIR).join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
     if std::fs::write(&path, content).is_ok() {
@@ -72,6 +76,13 @@ pub fn poll_ipc_command() -> Option<TrayCommand> {
             return Some(TrayCommand::ApplyUpdate);
         } else if let Some(pw) = trimmed.strip_prefix("quit\n") {
             return Some(TrayCommand::QuitWithPassword(pw.to_string()));
+        } else if let Some(rest) = trimmed.strip_prefix("server\n") {
+            if let Some((url, pw)) = rest.split_once('\n') {
+                return Some(TrayCommand::ChangeServer {
+                    new_server_url: url.to_string(),
+                    password: pw.to_string(),
+                });
+            }
         }
     }
     None
