@@ -19,6 +19,11 @@ sha256_file() {
 
 ENTRIES=()
 
+if [ -d "dist/windows" ] && [ -f "dist/windows/etap-mys-agent.exe" ]; then
+  rm -f "dist/etap-mys-windows-x86_64.zip"
+  (cd "dist/windows" && zip -q -r "../etap-mys-windows-x86_64.zip" .)
+fi
+
 if [ -f "dist/etap-mys-windows-x86_64.zip" ]; then
   WIN_FILE="etap-mys-windows-x86_64.zip"
   cp "dist/${WIN_FILE}" "${UPDATES_DIR}/${WIN_FILE}"
