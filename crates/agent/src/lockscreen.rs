@@ -515,8 +515,67 @@ fn run_reg_hidden(args: &[&str]) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
+fn set_windows_wallpaper(path: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
+    };
+    let mut wide: Vec<u16> = path.encode_utf16().collect();
+    wide.push(0);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            wide.as_mut_ptr() as *mut core::ffi::c_void,
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        ) != 0
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn get_windows_wallpaper() -> Option<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETDESKWALLPAPER,
+    };
+    let mut buf = vec![0u16; 1024];
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            0,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+    if path.is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn apply_platform_lockscreen(image_path: &Path, _session: &SessionInfo) -> Result<(), String> {
     let path_str = image_path.to_string_lossy().to_string();
+    let mut applied_any = false;
+
+    // 1. Orijinal masaüstü duvar kağıdını ilk kez yedekle ve yeni görseli masaüstüne uygula
+    if let Some(cache_dir) = image_path.parent() {
+        let backup = cache_dir.join("original_wallpaper.txt");
+        if !backup.exists() {
+            if let Some(orig) = get_windows_wallpaper() {
+                let _ = std::fs::write(&backup, orig);
+            }
+        }
+    }
+    if set_windows_wallpaper(&path_str) {
+        applied_any = true;
+    }
+
+    // 2. Kilit ekranı politikası (yönetici hakları varsa uygulanır)
     let csp_key = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\PersonalizationCSP";
     let pol_key = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Personalization";
 
@@ -525,18 +584,30 @@ fn apply_platform_lockscreen(image_path: &Path, _session: &SessionInfo) -> Resul
     let r3 = run_reg_hidden(&["add", csp_key, "/v", "LockScreenImageStatus", "/t", "REG_DWORD", "/d", "1", "/f"]);
     let r4 = run_reg_hidden(&["add", pol_key, "/v", "LockScreenImage", "/t", "REG_SZ", "/d", &path_str, "/f"]);
 
-    if r1.is_ok() && r2.is_ok() && r3.is_ok() {
-        let _ = r4;
-        Ok(())
-    } else if r4.is_ok() {
+    if (r1.is_ok() && r2.is_ok() && r3.is_ok()) || r4.is_ok() {
+        applied_any = true;
+    }
+
+    if applied_any {
         Ok(())
     } else {
-        Err("Kilit ekranı ayarı için Windows ajanı yönetici yetkisiyle çalıştırılmalıdır.".to_string())
+        Err("Windows masaüstü ve kilit ekranı görseli uygulanamadı.".to_string())
     }
 }
 
 #[cfg(target_os = "windows")]
 fn restore_platform_lockscreen(_session: &SessionInfo) -> Result<(), String> {
+    // 1. Masaüstü duvar kağıdını yedeklenen orijinal görsele döndür
+    let backup = lockscreen_cache_dir().join("original_wallpaper.txt");
+    if let Ok(orig) = std::fs::read_to_string(&backup) {
+        let orig = orig.trim();
+        if !orig.is_empty() {
+            let _ = set_windows_wallpaper(orig);
+        }
+        let _ = std::fs::remove_file(&backup);
+    }
+
+    // 2. Kilit ekranı kayıt defteri anahtarlarını temizle
     let csp_key = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\PersonalizationCSP";
     let pol_key = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Personalization";
     for val in ["LockScreenImagePath", "LockScreenImageUrl", "LockScreenImageStatus"] {
