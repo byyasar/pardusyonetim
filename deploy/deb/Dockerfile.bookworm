@@ -1,17 +1,22 @@
 # Pardus ETAP 23 (Debian 12 Bookworm / glibc 2.36) uyumlu .deb derleme imaji
+# Host mimarisinde (Apple Silicon'da native arm64) hizlica calisir ve amd64 hedefi icin cross-compile eder.
 FROM rust:1-bookworm
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN dpkg --add-architecture amd64 && apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config \
     dpkg-dev \
-    libasound2-dev \
-    libx11-dev \
-    libxcb-render0-dev \
-    libxcb-shape0-dev \
-    libxcb-xfixes0-dev \
-    libxkbcommon-dev \
-    libgl1-mesa-dev \
-    && rm -rf /var/lib/apt/lists/*
+    gcc-x86-64-linux-gnu \
+    g++-x86-64-linux-gnu \
+    binutils-x86-64-linux-gnu \
+    libasound2-dev:amd64 \
+    libx11-dev:amd64 \
+    libxcb-render0-dev:amd64 \
+    libxcb-shape0-dev:amd64 \
+    libxcb-xfixes0-dev:amd64 \
+    libxkbcommon-dev:amd64 \
+    libgl1-mesa-dev:amd64 \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add x86_64-unknown-linux-gnu
 
 WORKDIR /work

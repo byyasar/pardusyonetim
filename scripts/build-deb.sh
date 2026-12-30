@@ -14,14 +14,38 @@ if [ -z "$VERSION" ]; then
   VERSION="0.1.0"
 fi
 
-ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+TARGET_TRIPLE="${CARGO_BUILD_TARGET:-}"
+HOST_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 PKG_NAME="etap-mys-agent"
 OUT_DIR="${ROOT_DIR}/dist"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
-echo "==> Rust release derlemesi baslatiliyor (agent + popup)..."
-cargo build --release -p agent -p popup
+if [ -n "$TARGET_TRIPLE" ]; then
+  case "$TARGET_TRIPLE" in
+    x86_64-unknown-linux-gnu)
+      ARCH="amd64"
+      STRIP_BIN="${STRIP_BIN:-x86_64-linux-gnu-strip}"
+      ;;
+    aarch64-unknown-linux-gnu)
+      ARCH="arm64"
+      STRIP_BIN="${STRIP_BIN:-aarch64-linux-gnu-strip}"
+      ;;
+    *)
+      ARCH="$HOST_ARCH"
+      STRIP_BIN="${STRIP_BIN:-strip}"
+      ;;
+  esac
+  BIN_DIR="target/${TARGET_TRIPLE}/release"
+  echo "==> Rust release derlemesi baslatiliyor (target=${TARGET_TRIPLE}, agent + popup)..."
+  cargo build --release --target "${TARGET_TRIPLE}" -p agent -p popup
+else
+  ARCH="$HOST_ARCH"
+  STRIP_BIN="${STRIP_BIN:-strip}"
+  BIN_DIR="target/release"
+  echo "==> Rust release derlemesi baslatiliyor (agent + popup)..."
+  cargo build --release -p agent -p popup
+fi
 
 PKG_ROOT="${STAGE_DIR}/${PKG_NAME}_${VERSION}_${ARCH}"
 mkdir -p \
@@ -30,11 +54,11 @@ mkdir -p \
   "${PKG_ROOT}/etc/etap-mys" \
   "${PKG_ROOT}/lib/systemd/system"
 
-install -m 0755 "target/release/agent" "${PKG_ROOT}/usr/bin/etap-mys-agent"
-install -m 0755 "target/release/popup" "${PKG_ROOT}/usr/bin/etap-mys-popup"
+install -m 0755 "${BIN_DIR}/agent" "${PKG_ROOT}/usr/bin/etap-mys-agent"
+install -m 0755 "${BIN_DIR}/popup" "${PKG_ROOT}/usr/bin/etap-mys-popup"
 
-if command -v strip >/dev/null 2>&1; then
-  strip --strip-unneeded "${PKG_ROOT}/usr/bin/etap-mys-agent" "${PKG_ROOT}/usr/bin/etap-mys-popup" || true
+if command -v "${STRIP_BIN}" >/dev/null 2>&1; then
+  "${STRIP_BIN}" --strip-unneeded "${PKG_ROOT}/usr/bin/etap-mys-agent" "${PKG_ROOT}/usr/bin/etap-mys-popup" || true
 fi
 
 install -m 0600 "deploy/deb/agent/agent.env" "${PKG_ROOT}/etc/etap-mys/agent.env"
@@ -64,7 +88,10 @@ Description: ETAP MYS Tahta Ajani ve Dokunmatik Duyuru Penceresi
  tahta ajani ve egui bildirim penceresi.
 EOF
 
-mkdir -p "${OUT_DIR}"
+mkdir -p "${OUT_DIR}/linux"
+cp "${PKG_ROOT}/usr/bin/etap-mys-agent" "${OUT_DIR}/linux/etap-mys-agent"
+cp "${PKG_ROOT}/usr/bin/etap-mys-popup" "${OUT_DIR}/linux/etap-mys-popup"
+
 DEB_PATH="${OUT_DIR}/${PKG_NAME}_${VERSION}_${ARCH}.deb"
 
 echo "==> .deb paketi olusturuluyor: ${DEB_PATH}"

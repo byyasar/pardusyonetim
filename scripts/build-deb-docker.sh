@@ -14,14 +14,20 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-IMAGE_TAG="etap-mys-deb-builder:bookworm"
-PLATFORM="${DOCKER_PLATFORM:-linux/amd64}"
+IMAGE_TAG="etap-mys-deb-builder:bookworm-cross"
 
-echo "==> Derleme imaji hazirlaniyor (${PLATFORM})..."
-docker build --platform "${PLATFORM}" -t "${IMAGE_TAG}" -f deploy/deb/Dockerfile.bookworm .
+echo "==> Native derleme imaji hazirlaniyor (Bookworm -> linux/amd64 cross)..."
+docker build -t "${IMAGE_TAG}" -f deploy/deb/Dockerfile.bookworm .
 
-echo "==> Konteyner icinde .deb paketi uretiliyor..."
-docker run --rm --platform "${PLATFORM}" \
+echo "==> Konteyner icinde amd64 .deb paketi uretiliyor..."
+docker run --rm \
+  -e CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu \
+  -e CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
+  -e CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
+  -e CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++ \
+  -e AR_x86_64_unknown_linux_gnu=x86_64-linux-gnu-ar \
+  -e PKG_CONFIG_ALLOW_CROSS=1 \
+  -e PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu/pkgconfig \
   -v "${ROOT_DIR}:/work" \
   -v "etap-mys-cargo-cache:/usr/local/cargo/registry" \
   -v "etap-mys-target-linux:/work/target" \
@@ -29,5 +35,5 @@ docker run --rm --platform "${PLATFORM}" \
   bash scripts/build-deb.sh
 
 echo ""
-echo "==> Uretilen paketler:"
-ls -lh "${ROOT_DIR}/dist/"*.deb
+echo "==> Uretilen Linux amd64 paket ve binary'ler:"
+ls -lh "${ROOT_DIR}/dist/"*.deb "${ROOT_DIR}/dist/linux/"
