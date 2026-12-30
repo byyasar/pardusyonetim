@@ -5,6 +5,7 @@ use crate::popup_runner::{AnnouncementQueue, PopupRunner, ProcessPopupRunner};
 use crate::session::detect_session;
 use crate::tray::{spawn_tray, TrayCommand, TrayHandle};
 use crate::updater;
+use crate::voice_player::VoicePlayer;
 use futures_util::{SinkExt, StreamExt};
 use protocol::{AgentToServer, PopupInput, ServerToAgent};
 use rand::Rng;
@@ -115,6 +116,7 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<AgentToServer>();
     let detector_cfg = config.clone();
     let queue = AnnouncementQueue::new(runner, move || detect_session(&detector_cfg), outgoing_tx);
+    let voice_player = VoicePlayer::new();
     let mut pending_outgoing: Option<AgentToServer> = None;
     let mut attempt: u32 = 0;
 
@@ -122,6 +124,7 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         match connect_and_run(
             &config,
             &queue,
+            &voice_player,
             &tray,
             &mut outgoing_rx,
             &mut pending_outgoing,
@@ -137,6 +140,7 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
             }
         }
 
+        voice_player.stop_all();
         tray.update(|s| s.connected = false);
 
         let delay = backoff_delay(attempt);
@@ -283,6 +287,7 @@ async fn run_apply_update(config: &AgentConfig, tray: &TrayHandle) {
 async fn connect_and_run(
     config: &AgentConfig,
     queue: &AnnouncementQueue,
+    voice_player: &VoicePlayer,
     tray: &TrayHandle,
     outgoing_rx: &mut mpsc::UnboundedReceiver<AgentToServer>,
     pending_outgoing: &mut Option<AgentToServer>,
@@ -384,6 +389,18 @@ async fn connect_and_run(
                                     timeout_secs,
                                 });
                             }
+                            Ok(ServerToAgent::VoiceStart {
+                                session_id,
+                                sample_rate,
+                                channels,
+                                chime,
+                            }) => {
+                                let session = detect_session(config);
+                                voice_player.start(session_id, sample_rate, channels, chime, &session);
+                            }
+                            Ok(ServerToAgent::VoiceStop { session_id }) => {
+                                voice_player.stop(&session_id);
+                            }
                             Ok(ServerToAgent::Ping) => {
                                 debug!("Sunucudan uygulama Ping mesajı alındı");
                                 if ws_tx.send(Message::Pong(Vec::new().into())).await.is_err() {
@@ -394,6 +411,9 @@ async fn connect_and_run(
                                 warn!("Geçersiz sunucu JSON mesajı: {err}");
                             }
                         }
+                    }
+                    Ok(Message::Binary(pcm_bytes)) => {
+                        voice_player.push_pcm(&pcm_bytes);
                     }
                     Ok(Message::Ping(payload)) => {
                         if ws_tx.send(Message::Pong(payload)).await.is_err() {

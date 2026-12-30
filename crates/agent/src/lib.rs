@@ -7,6 +7,7 @@ pub mod session;
 pub mod tray;
 pub mod tray_ipc;
 pub mod updater;
+pub mod voice_player;
 pub mod ws_client;
 
 pub use config::AgentConfig;

@@ -1,18 +1,45 @@
-//! Merkezi sunucu uygulama durumu, bağlı ajan kayıt defteri ve UI yayın kanalı.
+//! Merkezi sunucu uygulama durumu, bağlı ajan kayıt defteri, canlı ses oturumu ve UI yayın kanalı.
 
 use crate::auth::SessionStore;
 use crate::config::Config;
 use crate::db::Db;
-use protocol::{ServerToAgent, UiEvent};
-use std::collections::HashMap;
-use tokio::sync::{broadcast, mpsc, RwLock};
+use axum::body::Bytes;
+use chrono::Utc;
+use protocol::{ServerToAgent, UiEvent, VoiceState};
+use std::collections::{HashMap, HashSet};
+use tokio::sync::{broadcast, mpsc, watch, RwLock};
 use uuid::Uuid;
 
-/// Bağlı bir tahta ajanının WebSocket gönderim kanalı ve benzersiz bağlantı kimliği.
+/// Ajan başına bekleyen en fazla canlı ses paketi (32 × 40 ms ≈ 1.28 sn).
+pub const AGENT_AUDIO_CHANNEL_CAPACITY: usize = 32;
+
+/// Bağlı bir tahta ajanının WebSocket kontrol + ses gönderim kanalları ve benzersiz bağlantı kimliği.
 #[derive(Debug, Clone)]
 pub struct AgentConnection {
     pub conn_id: Uuid,
     pub tx: mpsc::UnboundedSender<ServerToAgent>,
+    pub audio_tx: mpsc::Sender<Bytes>,
+}
+
+/// Sunucuda o an sürmekte olan tekil canlı sesli anons oturumu.
+struct ActiveVoiceSession {
+    session_id: String,
+    started_by: String,
+    board_ids: Vec<String>,
+    started_at: String,
+    stop_tx: watch::Sender<bool>,
+}
+
+impl ActiveVoiceSession {
+    fn to_state(&self) -> VoiceState {
+        VoiceState {
+            active: true,
+            session_id: Some(self.session_id.clone()),
+            started_by: Some(self.started_by.clone()),
+            board_ids: self.board_ids.clone(),
+            started_at: Some(self.started_at.clone()),
+        }
+    }
 }
 
 /// Tüm REST ve WebSocket işleyicileri arasında paylaşılan uygulama durumu.
@@ -22,6 +49,7 @@ pub struct AppState {
     pub agents: RwLock<HashMap<String, AgentConnection>>,
     pub ui_tx: broadcast::Sender<UiEvent>,
     pub sessions: SessionStore,
+    active_voice: RwLock<Option<ActiveVoiceSession>>,
 }
 
 impl AppState {
@@ -34,6 +62,7 @@ impl AppState {
             agents: RwLock::new(HashMap::new()),
             ui_tx,
             sessions: SessionStore::new(),
+            active_voice: RwLock::new(None),
         }
     }
 
@@ -42,17 +71,34 @@ impl AppState {
         let _ = self.ui_tx.send(event);
     }
 
-    /// Tahta ajanını bağlı ajanlar tablosuna kaydeder.
+    /// Tahta ajanını yalnızca kontrol kanalıyla kaydeder (test uyumluluğu için).
     pub async fn register_agent(
         &self,
         board_id: String,
         conn_id: Uuid,
         tx: mpsc::UnboundedSender<ServerToAgent>,
     ) {
-        self.agents
-            .write()
-            .await
-            .insert(board_id, AgentConnection { conn_id, tx });
+        let (audio_tx, _audio_rx) = mpsc::channel(AGENT_AUDIO_CHANNEL_CAPACITY);
+        self.register_agent_with_audio(board_id, conn_id, tx, audio_tx)
+            .await;
+    }
+
+    /// Tahta ajanını hem kontrol hem canlı ses kanalıyla bağlı ajanlar tablosuna kaydeder.
+    pub async fn register_agent_with_audio(
+        &self,
+        board_id: String,
+        conn_id: Uuid,
+        tx: mpsc::UnboundedSender<ServerToAgent>,
+        audio_tx: mpsc::Sender<Bytes>,
+    ) {
+        self.agents.write().await.insert(
+            board_id,
+            AgentConnection {
+                conn_id,
+                tx,
+                audio_tx,
+            },
+        );
     }
 
     /// Sadece aynı `conn_id` hâlâ kayıtlıysa ajanı tablodan çıkarır.
@@ -83,12 +129,141 @@ impl AppState {
         self.agents.read().await.keys().cloned().collect()
     }
 
-    /// Bağlı bir tahta ajanına mesaj gönderir; bağlı değilse `false` döndürür.
+    /// Bağlı bir tahta ajanına kontrol mesajı gönderir; bağlı değilse `false` döndürür.
     pub async fn send_to_agent(&self, board_id: &str, msg: ServerToAgent) -> bool {
         let sender = self.agents.read().await.get(board_id).map(|c| c.tx.clone());
         match sender {
             Some(tx) => tx.send(msg).is_ok(),
             None => false,
         }
+    }
+
+    /// Hedef tahtalara bloklamadan canlı PCM16 ses paketi dağıtır; dolu kanallarda paketi düşürür.
+    pub async fn send_audio_to_agents(&self, board_ids: &[String], chunk: Bytes) {
+        let agents = self.agents.read().await;
+        for board_id in board_ids {
+            if let Some(conn) = agents.get(board_id) {
+                let _ = conn.audio_tx.try_send(chunk.clone());
+            }
+        }
+    }
+
+    /// Anlık canlı sesli anons durumunu döndürür.
+    pub async fn voice_state(&self) -> VoiceState {
+        self.active_voice
+            .read()
+            .await
+            .as_ref()
+            .map(ActiveVoiceSession::to_state)
+            .unwrap_or_default()
+    }
+
+    /// Yeni bir canlı sesli anons başlatır; varsa önceki aktif oturumu keser (preemption).
+    /// Döndürür: `(session_id, hedeflenen_çevrimiçi_tahtalar, dış_iptal_kanalı)`.
+    pub async fn start_voice_session(
+        &self,
+        started_by: String,
+        requested_board_ids: Vec<String>,
+        sample_rate: u32,
+        chime: bool,
+    ) -> (String, Vec<String>, watch::Receiver<bool>) {
+        // Yinelenen tahta kimliklerini temizle ve yalnızca çevrimiçi olanları hedefle
+        let mut seen = HashSet::new();
+        let mut target_boards = Vec::new();
+        {
+            let agents = self.agents.read().await;
+            for id in requested_board_ids {
+                if seen.insert(id.clone()) && agents.contains_key(&id) {
+                    target_boards.push(id);
+                }
+            }
+        }
+
+        let session_id = Uuid::new_v4().to_string();
+        let started_at = Utc::now().to_rfc3339();
+        let (stop_tx, stop_rx) = watch::channel(false);
+
+        let new_session = ActiveVoiceSession {
+            session_id: session_id.clone(),
+            started_by,
+            board_ids: target_boards.clone(),
+            started_at,
+            stop_tx,
+        };
+        let new_state = new_session.to_state();
+
+        let previous = {
+            let mut guard = self.active_voice.write().await;
+            guard.replace(new_session)
+        };
+
+        // Önceki aktif anons varsa anında kes ve eski hedeflere VoiceStop gönder
+        if let Some(prev) = previous {
+            let _ = prev.stop_tx.send(true);
+            for board_id in &prev.board_ids {
+                let _ = self
+                    .send_to_agent(
+                        board_id,
+                        ServerToAgent::VoiceStop {
+                            session_id: prev.session_id.clone(),
+                        },
+                    )
+                    .await;
+            }
+        }
+
+        // Yeni hedef tahtalara VoiceStart gönder
+        for board_id in &target_boards {
+            let _ = self
+                .send_to_agent(
+                    board_id,
+                    ServerToAgent::VoiceStart {
+                        session_id: session_id.clone(),
+                        sample_rate,
+                        channels: 1,
+                        chime,
+                    },
+                )
+                .await;
+        }
+
+        self.broadcast_ui(UiEvent::VoiceStateChanged(new_state));
+        (session_id, target_boards, stop_rx)
+    }
+
+    /// Aktif canlı sesli anonsu sonlandırır.
+    /// `expected_session_id` verilmişse yalnızca o oturum hâlâ aktifse durdurur.
+    pub async fn stop_voice_session(&self, expected_session_id: Option<&str>) -> bool {
+        let removed = {
+            let mut guard = self.active_voice.write().await;
+            let should_remove = match (&*guard, expected_session_id) {
+                (Some(cur), Some(expected)) => cur.session_id == expected,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if should_remove {
+                guard.take()
+            } else {
+                None
+            }
+        };
+
+        let Some(prev) = removed else {
+            return false;
+        };
+
+        let _ = prev.stop_tx.send(true);
+        for board_id in &prev.board_ids {
+            let _ = self
+                .send_to_agent(
+                    board_id,
+                    ServerToAgent::VoiceStop {
+                        session_id: prev.session_id.clone(),
+                    },
+                )
+                .await;
+        }
+        self.broadcast_ui(UiEvent::VoiceStateChanged(VoiceState::default()));
+        true
     }
 }

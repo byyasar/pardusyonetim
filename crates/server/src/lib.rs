@@ -7,6 +7,7 @@ pub mod db;
 pub mod state;
 pub mod static_files;
 pub mod updates;
+pub mod voice;
 pub mod ws;
 
 use axum::routing::{get, patch, post};
@@ -53,8 +54,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/agent/verify-admin-password",
             post(updates::verify_admin_password),
         )
+        .route("/api/voice/status", get(voice::voice_status))
+        .route("/api/voice/stop", post(voice::voice_stop))
         .route("/ws/agent", get(ws::ws_agent_handler))
         .route("/ws/ui", get(ws::ws_ui_handler))
+        .route("/ws/voice", get(voice::ws_voice_handler))
         .fallback(static_files::static_handler)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

@@ -190,7 +190,48 @@ pub enum ServerToAgent {
         quick_replies: Vec<String>,
         timeout_secs: u32,
     },
+    VoiceStart {
+        session_id: String,
+        sample_rate: u32,
+        channels: u16,
+        chime: bool,
+    },
+    VoiceStop {
+        session_id: String,
+    },
     Ping,
+}
+
+/// Web paneli canlı sesli anons durumu (REST `/api/voice/status` ve `/ws/ui`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VoiceState {
+    pub active: bool,
+    pub session_id: Option<String>,
+    pub started_by: Option<String>,
+    pub board_ids: Vec<String>,
+    pub started_at: Option<String>,
+}
+
+/// Yönetici Web UI'dan `/ws/voice` WebSocket bağlantısına gönderilen kontrol mesajları.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum VoiceClientControl {
+    Start {
+        board_ids: Vec<String>,
+        #[serde(default = "default_voice_sample_rate")]
+        sample_rate: u32,
+        #[serde(default = "default_voice_chime")]
+        chime: bool,
+    },
+    Stop,
+}
+
+fn default_voice_sample_rate() -> u32 {
+    16_000
+}
+
+fn default_voice_chime() -> bool {
+    true
 }
 
 /// Yönetici Web UI istemcilerine `/ws/ui` üzerinden yayınlanan canlı olaylar.
@@ -200,6 +241,7 @@ pub enum UiEvent {
     BoardUpdated(BoardSummary),
     AnnouncementCreated(AnnouncementSummary),
     DeliveryUpdated(DeliveryRecord),
+    VoiceStateChanged(VoiceState),
 }
 
 /// Web paneli cihaz listesi ve API yanıtlarında kullanılan tahta özeti.
@@ -584,6 +626,54 @@ mod tests {
         assert_eq!(
             validate_quick_replies(&with_empty),
             Err(ProtocolError::EmptyQuickReply)
+        );
+    }
+
+    #[test]
+    fn test_voice_protocol_json_roundtrip() {
+        let start = ServerToAgent::VoiceStart {
+            session_id: "vs-1".to_string(),
+            sample_rate: 16_000,
+            channels: 1,
+            chime: true,
+        };
+        let start_json = serde_json::to_string(&start).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ServerToAgent>(&start_json).unwrap(),
+            start
+        );
+
+        let stop = ServerToAgent::VoiceStop {
+            session_id: "vs-1".to_string(),
+        };
+        let stop_json = serde_json::to_string(&stop).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ServerToAgent>(&stop_json).unwrap(),
+            stop
+        );
+
+        let ui_evt = UiEvent::VoiceStateChanged(VoiceState {
+            active: true,
+            session_id: Some("vs-1".to_string()),
+            started_by: Some("admin".to_string()),
+            board_ids: vec!["b1".to_string(), "b2".to_string()],
+            started_at: Some("2026-12-30T08:00:00Z".to_string()),
+        });
+        let ui_json = serde_json::to_string(&ui_evt).unwrap();
+        assert_eq!(
+            serde_json::from_str::<UiEvent>(&ui_json).unwrap(),
+            ui_evt
+        );
+
+        let ctrl: VoiceClientControl =
+            serde_json::from_str(r#"{"type":"Start","board_ids":["b1"]}"#).unwrap();
+        assert_eq!(
+            ctrl,
+            VoiceClientControl::Start {
+                board_ids: vec!["b1".to_string()],
+                sample_rate: 16_000,
+                chime: true,
+            }
         );
     }
 }

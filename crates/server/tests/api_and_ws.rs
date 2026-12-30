@@ -830,3 +830,140 @@ async fn test_send_to_agent_failure_marks_delivery_unreachable() {
         .unwrap();
     assert_eq!(detail_val["deliveries"][0]["status"], "Unreachable");
 }
+
+#[tokio::test]
+async fn test_voice_broadcast_and_stop() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+
+    // 1. Oturumsuz /ws/voice reddedilmeli (HTTP 401)
+    let unauth_err = tokio_tungstenite::connect_async(srv.ws_url("/ws/voice"))
+        .await
+        .expect_err("oturumsuz /ws/voice bağlantısı reddedilmeli");
+    let err_str = unauth_err.to_string();
+    assert!(
+        err_str.contains("401"),
+        "401 Unauthorized bekleniyordu, gelen: {err_str}"
+    );
+
+    let login_resp = client
+        .post(srv.http_url("/api/login"))
+        .json(&json!({
+            "username": srv.admin_user,
+            "password": srv.admin_password,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie = login_resp
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // 2. Bir tahta ajanı bağlansın
+    let mut agent_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws, _) = tokio_tungstenite::connect_async(agent_req).await.unwrap();
+    let reg = AgentToServer::Register {
+        board_id: "board-voice-1".to_string(),
+        board_name: "9-A".to_string(),
+        hostname: "etap-9a".to_string(),
+        active_user: None,
+        is_locked: false,
+        agent_version: "0.2.0".to_string(),
+    };
+    agent_ws
+        .send(Message::Text(serde_json::to_string(&reg).unwrap().into()))
+        .await
+        .unwrap();
+    // Registered yanıtını tüket
+    let _ = agent_ws.next().await.unwrap().unwrap();
+
+    // 3. Yönetici /ws/voice bağlantısı açsın ve Start + PCM16 göndersin
+    let mut voice_req = srv.ws_url("/ws/voice").into_client_request().unwrap();
+    voice_req
+        .headers_mut()
+        .insert("Cookie", HeaderValue::from_str(&cookie).unwrap());
+    let (mut voice_ws, _) = tokio_tungstenite::connect_async(voice_req).await.unwrap();
+
+    voice_ws
+        .send(Message::Text(
+            json!({
+                "type": "Start",
+                "board_ids": ["board-voice-1"],
+                "sample_rate": 16000,
+                "chime": true
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    // Started yanıtı
+    let started_msg = voice_ws.next().await.unwrap().unwrap();
+    let started_json: Value = serde_json::from_str(started_msg.to_text().unwrap()).unwrap();
+    assert_eq!(started_json["type"], "Started");
+    let session_id = started_json["session_id"].as_str().unwrap().to_string();
+
+    // Ajan VoiceStart almalı
+    let agent_start = agent_ws.next().await.unwrap().unwrap();
+    let parsed_start: ServerToAgent =
+        serde_json::from_str(agent_start.to_text().unwrap()).unwrap();
+    assert_eq!(
+        parsed_start,
+        ServerToAgent::VoiceStart {
+            session_id: session_id.clone(),
+            sample_rate: 16_000,
+            channels: 1,
+            chime: true,
+        }
+    );
+
+    // Binary PCM16 gönder -> ajan Binary olarak almalı
+    let pcm_sample: Vec<u8> = vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+    voice_ws
+        .send(Message::Binary(pcm_sample.clone().into()))
+        .await
+        .unwrap();
+    let agent_bin = agent_ws.next().await.unwrap().unwrap();
+    assert_eq!(agent_bin.into_data().as_ref(), pcm_sample.as_slice());
+
+    // 4. GET /api/voice/status aktif dönmeli
+    let status_val: Value = client
+        .get(srv.http_url("/api/voice/status"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status_val["active"], true);
+
+    // 5. POST /api/voice/stop anonsu kesmeli ve ajana VoiceStop gitmeli
+    let stop_val: Value = client
+        .post(srv.http_url("/api/voice/stop"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stop_val["active"], false);
+
+    let agent_stop = agent_ws.next().await.unwrap().unwrap();
+    let parsed_stop: ServerToAgent = serde_json::from_str(agent_stop.to_text().unwrap()).unwrap();
+    assert_eq!(parsed_stop, ServerToAgent::VoiceStop { session_id });
+}

@@ -155,6 +155,7 @@ impl Db {
 
     /// Tahta ajanının ilk veya tekrar kaydını işler.
     /// İlk kayıtta `board_name` atanır; mevcut tahtada yönetici tarafından değiştirilmiş `name` korunur.
+    #[allow(clippy::too_many_arguments)]
     pub async fn upsert_board_on_register(
         &self,
         board_id: &str,

@@ -37,6 +37,21 @@
     wsReconnectTimer: null,
     wsBackoffMs: 1000,
     wsShouldReconnect: false,
+    voiceServerState: {
+      active: false,
+      session_id: null,
+      started_by: null,
+      board_ids: [],
+      started_at: null,
+    },
+    voiceLocalActive: false,
+    voiceWs: null,
+    voiceStream: null,
+    voiceAudioCtx: null,
+    voiceProcessor: null,
+    voiceSource: null,
+    voiceStartedAtMs: null,
+    voiceTimerInterval: null,
   };
 
   const dom = {
@@ -50,8 +65,28 @@
 
     wsStatus: document.getElementById("ws-status"),
     wsStatusText: document.getElementById("ws-status-text"),
+    voiceLiveBanner: document.getElementById("voice-live-banner"),
+    voiceLiveBannerText: document.getElementById("voice-live-banner-text"),
+    topbarVoiceStopBtn: document.getElementById("topbar-voice-stop-btn"),
     currentUser: document.getElementById("current-user"),
     logoutBtn: document.getElementById("logout-btn"),
+
+    tabBtnText: document.getElementById("tab-btn-text"),
+    tabBtnVoice: document.getElementById("tab-btn-voice"),
+    textComposePane: document.getElementById("text-compose-pane"),
+    voiceComposePane: document.getElementById("voice-compose-pane"),
+    voiceStatusPill: document.getElementById("voice-status-pill"),
+    voiceStatusLabel: document.getElementById("voice-status-label"),
+    voiceTimer: document.getElementById("voice-timer"),
+    voiceMicSelect: document.getElementById("voice-mic-select"),
+    voiceRefreshMicsBtn: document.getElementById("voice-refresh-mics-btn"),
+    voiceChimeCheckbox: document.getElementById("voice-chime-checkbox"),
+    voiceLevelPct: document.getElementById("voice-level-pct"),
+    voiceVuBar: document.getElementById("voice-vu-bar"),
+    voiceAlert: document.getElementById("voice-alert"),
+    voiceHint: document.getElementById("voice-hint"),
+    voiceStartBtn: document.getElementById("voice-start-btn"),
+    voiceStopBtn: document.getElementById("voice-stop-btn"),
 
     boardsSummary: document.getElementById("boards-summary"),
     selectedCountBadge: document.getElementById("selected-count-badge"),
@@ -225,12 +260,14 @@
   }
 
   async function refreshAllData() {
-    const [boards, announcements, recent, quickReplies] = await Promise.all([
-      apiRequest("/api/boards"),
-      apiRequest("/api/announcements?limit=100"),
-      apiRequest("/api/messages/recent"),
-      apiRequest("/api/settings/quick-replies"),
-    ]);
+    const [boards, announcements, recent, quickReplies, voiceStatus] =
+      await Promise.all([
+        apiRequest("/api/boards"),
+        apiRequest("/api/announcements?limit=100"),
+        apiRequest("/api/messages/recent"),
+        apiRequest("/api/settings/quick-replies"),
+        apiRequest("/api/voice/status").catch(() => null),
+      ]);
 
     state.boards = Array.isArray(boards) ? boards : [];
     const existingIds = new Set(state.boards.map((b) => b.id));
@@ -243,12 +280,16 @@
     state.announcements = Array.isArray(announcements) ? announcements : [];
     state.recentMessages = Array.isArray(recent) ? recent : [];
     state.quickReplies = Array.isArray(quickReplies) ? quickReplies : [];
+    if (voiceStatus && typeof voiceStatus === "object") {
+      state.voiceServerState = voiceStatus;
+    }
 
     renderBoards();
     renderRecentMessages();
     renderQuickRepliesPreview();
     renderAnnouncementsList();
     updateComposeState();
+    renderVoiceUi();
 
     if (
       state.selectedAnnouncementId &&
@@ -372,6 +413,7 @@
       upsertBoard(evt);
       renderBoards();
       updateComposeState();
+      renderVoiceUi();
     } else if (evt.type === "AnnouncementCreated") {
       const exists = state.announcements.some((a) => a.id === evt.id);
       if (!exists) {
@@ -392,6 +434,18 @@
         upsertDelivery(evt);
         renderDeliveriesTable();
       }
+    } else if (evt.type === "VoiceStateChanged") {
+      state.voiceServerState = {
+        active: Boolean(evt.active),
+        session_id: evt.session_id || null,
+        started_by: evt.started_by || null,
+        board_ids: Array.isArray(evt.board_ids) ? evt.board_ids : [],
+        started_at: evt.started_at || null,
+      };
+      if (!state.voiceServerState.active && state.voiceLocalActive) {
+        cleanupLocalVoiceCapture();
+      }
+      renderVoiceUi();
     }
   }
 
@@ -552,6 +606,408 @@
     }
     renderBoards();
     updateComposeState();
+    renderVoiceUi();
+  }
+
+  /* ==================== CANLI SESLİ ANONS ==================== */
+
+  const VOICE_TARGET_SAMPLE_RATE = 16000;
+
+  function switchComposeTab(tab) {
+    const isVoice = tab === "voice";
+    dom.tabBtnText.classList.toggle("active", !isVoice);
+    dom.tabBtnText.setAttribute("aria-selected", String(!isVoice));
+    dom.tabBtnVoice.classList.toggle("active", isVoice);
+    dom.tabBtnVoice.setAttribute("aria-selected", String(isVoice));
+    dom.textComposePane.classList.toggle("hidden", isVoice);
+    dom.voiceComposePane.classList.toggle("hidden", !isVoice);
+
+    if (isVoice) {
+      refreshMicrophoneList(false);
+      renderVoiceUi();
+    }
+  }
+
+  function getSelectedOnlineBoardIds() {
+    const onlineSet = new Set(
+      state.boards.filter((b) => b.online).map((b) => b.id)
+    );
+    return [...state.selectedBoardIds].filter((id) => onlineSet.has(id));
+  }
+
+  async function refreshMicrophoneList(showErrorOnFailure) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const mics = devices.filter((d) => d.kind === "audioinput");
+      const currentVal = dom.voiceMicSelect.value;
+
+      dom.voiceMicSelect.replaceChildren();
+      const defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = "Varsayılan Mikrofon";
+      dom.voiceMicSelect.appendChild(defOpt);
+
+      mics.forEach((mic, idx) => {
+        const opt = document.createElement("option");
+        opt.value = mic.deviceId;
+        opt.textContent = mic.label || `Mikrofon ${idx + 1}`;
+        dom.voiceMicSelect.appendChild(opt);
+      });
+
+      if (mics.some((m) => m.deviceId === currentVal)) {
+        dom.voiceMicSelect.value = currentVal;
+      }
+    } catch {
+      if (showErrorOnFailure) {
+        showAlert(dom.voiceAlert, "Mikrofon listesi alınamadı.");
+      }
+    }
+  }
+
+  function formatDurationMMSS(ms) {
+    const totalSecs = Math.max(0, Math.floor(ms / 1000));
+    const mins = String(Math.floor(totalSecs / 60)).padStart(2, "0");
+    const secs = String(totalSecs % 60).padStart(2, "0");
+    return `${mins}:${secs}`;
+  }
+
+  function updateVoiceTimerDisplay() {
+    const startMs =
+      state.voiceStartedAtMs ||
+      (state.voiceServerState.started_at
+        ? Date.parse(state.voiceServerState.started_at)
+        : null);
+    if (!startMs || Number.isNaN(startMs)) {
+      dom.voiceTimer.textContent = "00:00";
+      return;
+    }
+    dom.voiceTimer.textContent = formatDurationMMSS(Date.now() - startMs);
+  }
+
+  function renderVoiceUi() {
+    const serverActive = Boolean(state.voiceServerState.active);
+    const isLive = state.voiceLocalActive || serverActive;
+    const onlineSelected = getSelectedOnlineBoardIds();
+
+    // Üst çubuk canlı anons bandı
+    if (isLive) {
+      const targetCount = state.voiceServerState.board_ids.length || onlineSelected.length;
+      dom.voiceLiveBannerText.textContent = `Canlı Anons (${targetCount} tahta)`;
+      dom.voiceLiveBanner.classList.remove("hidden");
+    } else {
+      dom.voiceLiveBanner.classList.add("hidden");
+    }
+
+    // Sekme içi durum rozeti
+    dom.voiceStatusPill.classList.toggle("live", isLive);
+    if (state.voiceLocalActive) {
+      dom.voiceStatusLabel.textContent = "CANLI YAYIN";
+      dom.voiceTimer.classList.remove("hidden");
+      updateVoiceTimerDisplay();
+    } else if (serverActive) {
+      const by = state.voiceServerState.started_by || "Yönetici";
+      dom.voiceStatusLabel.textContent = `Yayında (${by})`;
+      dom.voiceTimer.classList.remove("hidden");
+      updateVoiceTimerDisplay();
+    } else {
+      dom.voiceStatusLabel.textContent = "Hazır";
+      dom.voiceTimer.classList.add("hidden");
+      dom.voiceVuBar.style.width = "0%";
+      dom.voiceLevelPct.textContent = "0%";
+    }
+
+    // Buton ve ipucu durumları
+    if (state.voiceLocalActive) {
+      dom.voiceStartBtn.classList.add("hidden");
+      dom.voiceStopBtn.classList.remove("hidden");
+      dom.voiceMicSelect.disabled = true;
+      dom.voiceChimeCheckbox.disabled = true;
+      dom.voiceHint.textContent = `Canlı ses ${
+        state.voiceServerState.board_ids.length || onlineSelected.length
+      } açık tahtaya aktarılıyor...`;
+    } else {
+      dom.voiceStartBtn.classList.remove("hidden");
+      dom.voiceStopBtn.classList.toggle("hidden", !serverActive);
+      dom.voiceMicSelect.disabled = false;
+      dom.voiceChimeCheckbox.disabled = false;
+      dom.voiceStartBtn.disabled = onlineSelected.length === 0;
+
+      if (onlineSelected.length === 0) {
+        dom.voiceHint.textContent = "Sol listeden en az bir açık tahta seçin.";
+      } else if (serverActive) {
+        dom.voiceHint.textContent =
+          "Başka bir oturumda canlı anons sürüyor. Başlatırsanız mevcut yayın kesilip yenisi başlar.";
+      } else {
+        dom.voiceHint.textContent = `${onlineSelected.length} açık tahtaya canlı sesli anons yapılacak.`;
+      }
+    }
+  }
+
+  function downsampleFloat32ToPcm16(input, inputRate, outputRate) {
+    if (outputRate === inputRate) {
+      const out = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i++) {
+        const s = Math.max(-1, Math.min(1, input[i]));
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return out;
+    }
+    const ratio = inputRate / outputRate;
+    const outLen = Math.max(1, Math.floor(input.length / ratio));
+    const out = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = input[idx] || 0;
+      const s1 = input[Math.min(idx + 1, input.length - 1)] || 0;
+      const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+      out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+    }
+    return out;
+  }
+
+  function cleanupLocalVoiceCapture() {
+    state.voiceLocalActive = false;
+    state.voiceStartedAtMs = null;
+
+    if (state.voiceTimerInterval) {
+      window.clearInterval(state.voiceTimerInterval);
+      state.voiceTimerInterval = null;
+    }
+
+    if (state.voiceProcessor) {
+      try {
+        state.voiceProcessor.disconnect();
+        state.voiceProcessor.onaudioprocess = null;
+      } catch {
+        // ignore
+      }
+      state.voiceProcessor = null;
+    }
+
+    if (state.voiceSource) {
+      try {
+        state.voiceSource.disconnect();
+      } catch {
+        // ignore
+      }
+      state.voiceSource = null;
+    }
+
+    if (state.voiceAudioCtx) {
+      try {
+        state.voiceAudioCtx.close();
+      } catch {
+        // ignore
+      }
+      state.voiceAudioCtx = null;
+    }
+
+    if (state.voiceStream) {
+      for (const track of state.voiceStream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      state.voiceStream = null;
+    }
+
+    if (state.voiceWs) {
+      const ws = state.voiceWs;
+      state.voiceWs = null;
+      try {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "Stop" }));
+        }
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    dom.voiceVuBar.style.width = "0%";
+    dom.voiceLevelPct.textContent = "0%";
+    renderVoiceUi();
+  }
+
+  async function startVoiceBroadcast() {
+    hideAlert(dom.voiceAlert);
+
+    const targetBoards = getSelectedOnlineBoardIds();
+    if (targetBoards.length === 0) {
+      showAlert(dom.voiceAlert, "Canlı anons için en az bir açık tahta seçmelisiniz.");
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showAlert(
+        dom.voiceAlert,
+        "Tarayıcı güvenlik kısıtlaması nedeniyle mikrofon erişilemiyor. Paneli sunucuda http://localhost:8080 adresinden veya HTTPS üzerinden açın."
+      );
+      return;
+    }
+
+    dom.voiceStartBtn.disabled = true;
+
+    let stream;
+    try {
+      const micId = dom.voiceMicSelect.value;
+      const audioConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+      if (micId) {
+        audioConstraints.deviceId = { exact: micId };
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      refreshMicrophoneList(false);
+    } catch (err) {
+      showAlert(
+        dom.voiceAlert,
+        `Mikrofon izni alınamadı: ${err && err.message ? err.message : "Erişim reddedildi"}`
+      );
+      renderVoiceUi();
+      return;
+    }
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/ws/voice`;
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = "arraybuffer";
+
+    state.voiceStream = stream;
+    state.voiceWs = ws;
+
+    ws.addEventListener("open", () => {
+      ws.send(
+        JSON.stringify({
+          type: "Start",
+          board_ids: targetBoards,
+          sample_rate: VOICE_TARGET_SAMPLE_RATE,
+          chime: dom.voiceChimeCheckbox.checked,
+        })
+      );
+    });
+
+    ws.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+
+      if (msg.type === "Error") {
+        showAlert(dom.voiceAlert, msg.message || "Sesli anons başlatılamadı.");
+        cleanupLocalVoiceCapture();
+      } else if (msg.type === "Started") {
+        beginAudioCapturePipeline(stream, ws);
+        showToast(
+          `Canlı sesli anons başladı (${msg.board_count || targetBoards.length} tahta).`,
+          "success"
+        );
+      } else if (msg.type === "Stopped") {
+        cleanupLocalVoiceCapture();
+        showToast("Canlı sesli anons durduruldu.", "info");
+      }
+    });
+
+    ws.addEventListener("error", () => {
+      if (state.voiceWs === ws) {
+        showAlert(dom.voiceAlert, "Sesli anons WebSocket bağlantısında hata oluştu.");
+        cleanupLocalVoiceCapture();
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      if (state.voiceWs === ws) {
+        cleanupLocalVoiceCapture();
+      }
+    });
+  }
+
+  function beginAudioCapturePipeline(stream, ws) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      showAlert(dom.voiceAlert, "Bu tarayıcı Web Audio API desteklemiyor.");
+      cleanupLocalVoiceCapture();
+      return;
+    }
+
+    const audioCtx = new AudioCtx();
+    const source = audioCtx.createMediaStreamSource(stream);
+    // 2048 örnek @ 48 kHz ≈ 42 ms paket aralığı
+    const processor = audioCtx.createScriptProcessor(2048, 1, 1);
+
+    // Çıkışı sessizleştir (kendi sesinin hoparlörden yankılanmasını önle)
+    const silentGain = audioCtx.createGain();
+    silentGain.gain.value = 0;
+
+    processor.onaudioprocess = (audioEvent) => {
+      if (!state.voiceLocalActive || ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      const input = audioEvent.inputBuffer.getChannelData(0);
+
+      // Anlık RMS seviyesi -> VU metre
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i++) {
+        sumSq += input[i] * input[i];
+      }
+      const rms = Math.sqrt(sumSq / input.length);
+      const pct = Math.min(100, Math.round(rms * 320));
+      dom.voiceVuBar.style.width = `${pct}%`;
+      dom.voiceLevelPct.textContent = `${pct}%`;
+
+      // WebSocket tamponu aşırı biriktiyse paketi atla (düşük gecikme)
+      if (ws.bufferedAmount > 64 * 1024) {
+        return;
+      }
+
+      const pcm16 = downsampleFloat32ToPcm16(
+        input,
+        audioCtx.sampleRate,
+        VOICE_TARGET_SAMPLE_RATE
+      );
+      ws.send(pcm16.buffer);
+    };
+
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(audioCtx.destination);
+
+    state.voiceAudioCtx = audioCtx;
+    state.voiceSource = source;
+    state.voiceProcessor = processor;
+    state.voiceLocalActive = true;
+    state.voiceStartedAtMs = Date.now();
+    state.voiceTimerInterval = window.setInterval(updateVoiceTimerDisplay, 500);
+    renderVoiceUi();
+  }
+
+  async function stopVoiceBroadcast() {
+    const hadLocal = state.voiceLocalActive || Boolean(state.voiceWs);
+    cleanupLocalVoiceCapture();
+
+    if (state.voiceServerState.active || hadLocal) {
+      try {
+        const res = await apiRequest("/api/voice/stop", { method: "POST" });
+        if (res && typeof res === "object") {
+          state.voiceServerState = res;
+        }
+      } catch {
+        // ignore
+      }
+      renderVoiceUi();
+    }
   }
 
   /* ==================== YENİ DUYURU ==================== */
@@ -1216,6 +1672,7 @@
     });
 
     dom.logoutBtn.addEventListener("click", async () => {
+      await stopVoiceBroadcast();
       disconnectWs();
       try {
         await apiRequest("/api/logout", { method: "POST" });
@@ -1233,6 +1690,7 @@
       state.selectedBoardIds = new Set(state.boards.map((b) => b.id));
       renderBoards();
       updateComposeState();
+      renderVoiceUi();
     });
 
     dom.selectOnlineBtn.addEventListener("click", () => {
@@ -1241,12 +1699,35 @@
       );
       renderBoards();
       updateComposeState();
+      renderVoiceUi();
     });
 
     dom.selectClearBtn.addEventListener("click", () => {
       state.selectedBoardIds.clear();
       renderBoards();
       updateComposeState();
+      renderVoiceUi();
+    });
+
+    // Yazılı Duyuru / Canlı Sesli Anons sekme geçişi
+    for (const tabBtn of document.querySelectorAll("[data-compose-tab]")) {
+      tabBtn.addEventListener("click", () => {
+        const tab = tabBtn.getAttribute("data-compose-tab");
+        switchComposeTab(tab);
+      });
+    }
+
+    dom.voiceRefreshMicsBtn.addEventListener("click", () => {
+      refreshMicrophoneList(true);
+    });
+    dom.voiceStartBtn.addEventListener("click", startVoiceBroadcast);
+    dom.voiceStopBtn.addEventListener("click", stopVoiceBroadcast);
+    dom.topbarVoiceStopBtn.addEventListener("click", stopVoiceBroadcast);
+
+    window.addEventListener("beforeunload", () => {
+      if (state.voiceLocalActive) {
+        cleanupLocalVoiceCapture();
+      }
     });
 
     dom.recentMessagesSelect.addEventListener("change", () => {

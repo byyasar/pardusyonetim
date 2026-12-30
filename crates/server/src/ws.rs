@@ -68,21 +68,38 @@ pub async fn ws_agent_handler(
 async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: String) {
     let conn_id = Uuid::new_v4();
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerToAgent>();
-    let mut pending_tx = Some(tx);
+    let (audio_tx, mut audio_rx) =
+        mpsc::channel::<axum::body::Bytes>(crate::state::AGENT_AUDIO_CHANNEL_CAPACITY);
+    let mut pending_tx = Some((tx, audio_tx));
     let mut registered_board_id: Option<String> = None;
 
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     let mut send_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            match serde_json::to_string(&msg) {
-                Ok(text) => {
-                    if ws_tx.send(Message::Text(text.into())).await.is_err() {
+        loop {
+            tokio::select! {
+                biased;
+                maybe_msg = rx.recv() => {
+                    let Some(msg) = maybe_msg else {
                         break;
+                    };
+                    match serde_json::to_string(&msg) {
+                        Ok(text) => {
+                            if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            warn!("ServerToAgent serileştirme hatası: {err}");
+                        }
                     }
                 }
-                Err(err) => {
-                    warn!("ServerToAgent serileştirme hatası: {err}");
+                maybe_chunk = audio_rx.recv() => {
+                    if let Some(chunk) = maybe_chunk {
+                        if ws_tx.send(Message::Binary(chunk)).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -149,9 +166,14 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                     .await
                                 {
                                     Ok(board) => {
-                                        if let Some(sender) = pending_tx.take() {
+                                        if let Some((sender, audio_sender)) = pending_tx.take() {
                                             state
-                                                .register_agent(board_id.clone(), conn_id, sender)
+                                                .register_agent_with_audio(
+                                                    board_id.clone(),
+                                                    conn_id,
+                                                    sender,
+                                                    audio_sender,
+                                                )
                                                 .await;
                                         }
                                         registered_board_id = Some(board_id.clone());

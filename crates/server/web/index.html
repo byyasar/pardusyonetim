@@ -64,6 +64,13 @@
       </div>
 
       <div class="topbar-right">
+        <div id="voice-live-banner" class="voice-live-pill hidden" role="status">
+          <span class="voice-pulse-dot"></span>
+          <span id="voice-live-banner-text">Canlı Anons</span>
+          <button id="topbar-voice-stop-btn" type="button" class="btn btn-danger btn-xs">
+            Durdur
+          </button>
+        </div>
         <div id="ws-status" class="ws-pill ws-disconnected" title="Canlı WebSocket bağlantı durumu">
           <span class="status-dot"></span>
           <span id="ws-status-text">Bağlanıyor...</span>
@@ -95,22 +102,46 @@
 
       <!-- Sağ Sütun -->
       <div class="right-column">
-        <!-- Sağ Üst: Yeni Duyuru -->
-        <section class="panel panel-compose" aria-label="Yeni Duyuru">
-          <div class="panel-header">
-            <div>
-              <h2>Yeni Duyuru</h2>
-              <p class="muted-text">Seçili akıllı tahtalara anlık mesaj gönderin</p>
-            </div>
-            <div class="recent-picker">
-              <label for="recent-messages-select" class="sr-only">Son 10 Mesaj</label>
-              <select id="recent-messages-select" class="select-input">
-                <option value="">Son 10 Mesaj...</option>
-              </select>
-            </div>
+        <!-- Sağ Üst: Yeni Duyuru / Canlı Sesli Anons -->
+        <section class="panel panel-compose" aria-label="Yeni Duyuru ve Sesli Anons">
+          <div class="compose-tabs" role="tablist" aria-label="Duyuru Türü">
+            <button
+              id="tab-btn-text"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              class="compose-tab active"
+              data-compose-tab="text"
+            >
+              📝 Yazılı Duyuru
+            </button>
+            <button
+              id="tab-btn-voice"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="compose-tab"
+              data-compose-tab="voice"
+            >
+              🎙️ Canlı Sesli Anons
+            </button>
           </div>
 
-          <form id="announcement-form" class="compose-form" novalidate>
+          <div id="text-compose-pane">
+            <div class="panel-header">
+              <div>
+                <h2>Yeni Duyuru</h2>
+                <p class="muted-text">Seçili akıllı tahtalara anlık mesaj gönderin</p>
+              </div>
+              <div class="recent-picker">
+                <label for="recent-messages-select" class="sr-only">Son 10 Mesaj</label>
+                <select id="recent-messages-select" class="select-input">
+                  <option value="">Son 10 Mesaj...</option>
+                </select>
+              </div>
+            </div>
+
+            <form id="announcement-form" class="compose-form" novalidate>
             <div class="field">
               <div class="field-label-row">
                 <label for="announcement-body">Duyuru Metni</label>
@@ -198,6 +229,74 @@
               </button>
             </div>
           </form>
+          </div>
+
+          <!-- Canlı Sesli Anons Sekmesi -->
+          <div id="voice-compose-pane" class="voice-pane hidden">
+            <div class="panel-header">
+              <div>
+                <h2>Canlı Mikrofon Anonsu</h2>
+                <p class="muted-text">
+                  Seçili çevrimiçi tahtaların hoparlörlerinden anlık sesli anons yapın
+                </p>
+              </div>
+              <div id="voice-status-pill" class="voice-status-pill">
+                <span id="voice-status-dot" class="status-dot"></span>
+                <span id="voice-status-label">Hazır</span>
+                <span id="voice-timer" class="voice-timer hidden">00:00</span>
+              </div>
+            </div>
+
+            <div class="voice-controls-grid">
+              <div class="field">
+                <label for="voice-mic-select">Mikrofon</label>
+                <div class="voice-mic-row">
+                  <select id="voice-mic-select" class="select-input">
+                    <option value="">Varsayılan Mikrofon</option>
+                  </select>
+                  <button
+                    id="voice-refresh-mics-btn"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    title="Mikrofon listesini yenile"
+                  >
+                    Yenile
+                  </button>
+                </div>
+              </div>
+
+              <label class="checkbox-card voice-chime-card" for="voice-chime-checkbox">
+                <input id="voice-chime-checkbox" type="checkbox" checked>
+                <span>🔔 Anons öncesi uyarı sesi (Ding-Dong)</span>
+              </label>
+            </div>
+
+            <div class="voice-meter-box" aria-label="Mikrofon Ses Seviyesi">
+              <div class="field-label-row">
+                <span class="muted-text">Mikrofon Seviyesi</span>
+                <span id="voice-level-pct" class="muted-text">0%</span>
+              </div>
+              <div class="voice-vu-track">
+                <div id="voice-vu-bar" class="voice-vu-bar" style="width: 0%;"></div>
+              </div>
+            </div>
+
+            <div id="voice-alert" class="alert alert-error hidden" role="alert"></div>
+
+            <div class="compose-footer">
+              <div id="voice-hint" class="muted-text">
+                Sol listeden en az bir açık tahta seçin.
+              </div>
+              <div class="voice-action-buttons">
+                <button id="voice-start-btn" type="button" class="btn btn-primary">
+                  🎙️ Canlı Anonsu Başlat
+                </button>
+                <button id="voice-stop-btn" type="button" class="btn btn-danger hidden">
+                  ⏹️ Anonsu Durdur
+                </button>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- Sağ Alt: Gönderilen Duyurular ve Canlı Cevap Tablosu -->
