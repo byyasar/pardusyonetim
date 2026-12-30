@@ -5,6 +5,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod media;
+pub mod screenshot;
 pub mod state;
 pub mod static_files;
 pub mod updates;
@@ -25,9 +26,35 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/logout", post(api::logout))
         .route("/api/me", get(api::me))
         .route("/api/boards", get(api::list_boards))
+        .route("/api/boards/assign-group", post(api::assign_boards_group))
         .route(
             "/api/boards/{id}",
             patch(api::rename_board).delete(api::delete_board),
+        )
+        .route("/api/boards/{id}/group", patch(api::set_board_group))
+        .route(
+            "/api/boards/{id}/screenshot",
+            get(screenshot::get_board_screenshot),
+        )
+        .route(
+            "/api/groups",
+            get(api::list_groups).post(api::create_group),
+        )
+        .route(
+            "/api/groups/{id}",
+            patch(api::update_group).delete(api::delete_group),
+        )
+        .route(
+            "/api/screenshots/request",
+            post(screenshot::request_screenshots),
+        )
+        .route(
+            "/api/screenshots/meta",
+            get(screenshot::list_screenshot_metas),
+        )
+        .route(
+            "/api/agent/screenshot",
+            post(screenshot::upload_agent_screenshot),
         )
         .route(
             "/api/announcements",

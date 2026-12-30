@@ -59,8 +59,30 @@
         <span class="brand-badge brand-badge-sm">ETAP</span>
         <div class="topbar-title-group">
           <h1 class="topbar-title">ETAP MYS</h1>
-          <span class="topbar-subtitle">Akıllı Tahta Duyuru Paneli</span>
+          <span class="topbar-subtitle">Akıllı Tahta Yönetim Paneli</span>
         </div>
+        <nav class="main-nav-tabs" role="tablist" aria-label="Ana Görünümler">
+          <button
+            id="nav-tab-manage"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            class="main-nav-tab active"
+            data-main-tab="manage"
+          >
+            📢 Duyuru &amp; Yönetim
+          </button>
+          <button
+            id="nav-tab-screens"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            class="main-nav-tab"
+            data-main-tab="screens"
+          >
+            🖥️ Ekran Önizleme
+          </button>
+        </nav>
       </div>
 
       <div class="topbar-right">
@@ -80,7 +102,7 @@
       </div>
     </header>
 
-    <main class="workspace">
+    <main id="manage-view" class="workspace">
       <!-- Sol Sütun: Cihaz Listesi -->
       <section class="panel panel-boards" aria-label="Cihaz Listesi">
         <div class="panel-header">
@@ -91,10 +113,27 @@
           <span id="selected-count-badge" class="pill pill-info">0 seçili</span>
         </div>
 
+        <div class="group-filter-row">
+          <select id="board-group-filter" class="select-input select-sm" aria-label="Grup filtresi">
+            <option value="__all__">Tüm Gruplar</option>
+            <option value="__ungrouped__">Grupsuz</option>
+          </select>
+          <button id="manage-groups-btn" type="button" class="btn btn-secondary btn-sm" title="Bilgisayar gruplarını yönet">
+            ⚙️ Gruplar
+          </button>
+        </div>
+
         <div class="toolbar">
           <button id="select-all-btn" type="button" class="btn btn-secondary btn-sm">Tümü</button>
           <button id="select-online-btn" type="button" class="btn btn-secondary btn-sm">Açık</button>
           <button id="select-clear-btn" type="button" class="btn btn-ghost btn-sm">Temizle</button>
+        </div>
+
+        <div id="bulk-group-bar" class="bulk-group-bar hidden">
+          <select id="bulk-assign-group-select" class="select-input select-sm" aria-label="Seçilileri gruba ata">
+            <option value="">Grupsuz</option>
+          </select>
+          <button id="bulk-assign-group-btn" type="button" class="btn btn-primary btn-sm">Gruba Ata</button>
         </div>
 
         <div id="boards-list" class="boards-list" role="list"></div>
@@ -483,6 +522,51 @@
         </section>
       </div>
     </main>
+
+    <!-- Yeni Ana Sekme: Ekran Önizleme -->
+    <main id="screens-view" class="screens-workspace hidden" aria-label="Ekran Önizleme">
+      <section class="panel screens-toolbar-panel">
+        <div class="screens-toolbar">
+          <div class="screens-toolbar-left">
+            <h2>Canlı Ekran Önizleme</h2>
+            <span id="screens-summary" class="pill pill-info">0 tahta</span>
+            <span id="screens-last-refresh" class="muted-text">Henüz yenilenmedi</span>
+          </div>
+
+          <div class="screens-toolbar-controls">
+            <select id="screens-group-filter" class="select-input select-sm" aria-label="Ekran grup filtresi">
+              <option value="__all__">Tüm Gruplar</option>
+              <option value="__ungrouped__">Grupsuz</option>
+            </select>
+
+            <label class="checkbox-card screens-online-check" for="screens-online-only">
+              <input id="screens-online-only" type="checkbox" checked>
+              <span>Sadece Açık</span>
+            </label>
+
+            <select id="screens-interval-select" class="select-input select-sm" aria-label="Yenileme aralığı">
+              <option value="5">Her 5 sn</option>
+              <option value="10" selected>Her 10 sn</option>
+              <option value="30">Her 30 sn</option>
+              <option value="60">Her 60 sn</option>
+              <option value="0">Duraklat</option>
+            </select>
+
+            <select id="screens-size-select" class="select-input select-sm" aria-label="Kart boyutu">
+              <option value="sm">Küçük Kart</option>
+              <option value="md" selected>Orta Kart</option>
+              <option value="lg">Büyük Kart</option>
+            </select>
+
+            <button id="screens-refresh-btn" type="button" class="btn btn-primary btn-sm">
+              🔄 Şimdi Yenile
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section id="screens-grid" class="screens-grid screens-size-md" aria-live="polite"></section>
+    </main>
   </div>
 
   <!-- Modal: Sınıf Adı Düzenle -->
@@ -497,6 +581,12 @@
         <div class="field">
           <label for="rename-board-input">Yeni Sınıf / Tahta Adı</label>
           <input id="rename-board-input" type="text" maxlength="100" placeholder="Örn: 10-A Sınıfı" required>
+        </div>
+        <div class="field">
+          <label for="rename-board-group">Bilgisayar Grubu</label>
+          <select id="rename-board-group" class="select-input">
+            <option value="">Grupsuz</option>
+          </select>
         </div>
         <div id="rename-error" class="alert alert-error hidden"></div>
         <div class="modal-footer">
@@ -548,6 +638,49 @@
           <button type="submit" class="btn btn-primary">Kaydet</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Bilgisayar Gruplarını Yönet -->
+  <div id="groups-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="groups-modal-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 id="groups-modal-title">Bilgisayar Grupları</h3>
+        <button type="button" class="btn-icon" data-close-modal="groups-modal" aria-label="Kapat">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="group-create-form" class="group-create-row" novalidate>
+          <input id="group-name-input" type="text" maxlength="60" placeholder="Yeni grup adı (ör. 1. Kat, Bilişim Lab)" required>
+          <input id="group-color-input" type="color" value="#2563eb" title="Grup rengi" class="color-picker-input">
+          <button type="submit" class="btn btn-primary btn-sm">+ Ekle</button>
+        </form>
+        <div id="groups-error" class="alert alert-error hidden"></div>
+        <div id="groups-manage-list" class="groups-manage-list"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="groups-modal">Kapat</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Büyük Ekran Önizleme -->
+  <div id="screen-lightbox-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="modal-card modal-card-lightbox">
+      <div class="modal-header">
+        <div class="lightbox-header-info">
+          <h3 id="lightbox-title">Ekran Önizleme</h3>
+          <span id="lightbox-meta" class="muted-text"></span>
+        </div>
+        <div class="lightbox-header-actions">
+          <button id="lightbox-refresh-btn" type="button" class="btn btn-secondary btn-sm">🔄 Yenile</button>
+          <a id="lightbox-download-link" href="#" download="ekran.jpg" class="btn btn-secondary btn-sm">⬇️ İndir</a>
+          <button type="button" class="btn-icon" data-close-modal="screen-lightbox-modal" aria-label="Kapat">✕</button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-image" class="lightbox-image hidden" alt="Tahta ekran görüntüsü">
+        <div id="lightbox-empty" class="empty-state">Ekran görüntüsü yükleniyor...</div>
+      </div>
     </div>
   </div>
 

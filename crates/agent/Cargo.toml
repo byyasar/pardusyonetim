@@ -20,6 +20,7 @@ hostname = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "charset", "rustls-tls"] }
 sha2 = "0.10"
 rodio = { version = "0.20", default-features = false }
+jpeg-encoder = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -32,3 +33,4 @@ windows-sys = { version = "0.59", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.2"
+x11rb = "0.13"

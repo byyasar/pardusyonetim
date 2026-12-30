@@ -218,6 +218,11 @@ pub enum ServerToAgent {
         sha256: String,
         overwrite: bool,
     },
+    CaptureScreenshot {
+        request_id: String,
+        max_width: u32,
+        quality: u8,
+    },
     Ping,
 }
 
@@ -266,6 +271,27 @@ pub struct FileTransferStatus {
     pub updated_at: String,
 }
 
+/// Bilgisayar/tahta grubu tanımı.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardGroup {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub created_at: String,
+}
+
+/// Bir tahtanın önbellekteki son ekran görüntüsü üst verisi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenshotMeta {
+    pub board_id: String,
+    pub captured_at: String,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: usize,
+    pub is_locked: bool,
+    pub error: Option<String>,
+}
+
 /// Yönetici Web UI istemcilerine `/ws/ui` üzerinden yayınlanan canlı olaylar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -275,6 +301,8 @@ pub enum UiEvent {
     DeliveryUpdated(DeliveryRecord),
     VoiceStateChanged(VoiceState),
     FileTransferUpdated(FileTransferStatus),
+    GroupsUpdated(Vec<BoardGroup>),
+    ScreenshotUpdated(ScreenshotMeta),
 }
 
 /// Web paneli cihaz listesi ve API yanıtlarında kullanılan tahta özeti.
@@ -289,6 +317,12 @@ pub struct BoardSummary {
     pub online: bool,
     #[serde(default)]
     pub agent_version: String,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub group_color: Option<String>,
     pub last_seen_at: String,
     pub created_at: String,
 }
@@ -483,6 +517,9 @@ mod tests {
                 is_locked: false,
                 online: true,
                 agent_version: "0.1.2".to_string(),
+                group_id: Some("grp-1".to_string()),
+                group_name: Some("1. Kat".to_string()),
+                group_color: Some("#2563eb".to_string()),
                 last_seen_at: "2026-12-29T12:00:00Z".to_string(),
                 created_at: "2026-12-29T08:00:00Z".to_string(),
             }),

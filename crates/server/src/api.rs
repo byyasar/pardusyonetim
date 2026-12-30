@@ -13,8 +13,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use protocol::{
-    validate_announcement_body, validate_quick_replies, AnnouncementSummary, BoardSummary,
-    DeliveryRecord, DeliveryStatus, ProtocolError, ReplyType, ServerToAgent, UiEvent,
+    validate_announcement_body, validate_quick_replies, AnnouncementSummary, BoardGroup,
+    BoardSummary, DeliveryRecord, DeliveryStatus, ProtocolError, ReplyType, ServerToAgent, UiEvent,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -104,6 +104,48 @@ pub struct RetryResponse {
 #[derive(Debug, Deserialize)]
 pub struct UpdateQuickRepliesRequest {
     pub quick_replies: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertGroupRequest {
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetBoardGroupRequest {
+    pub group_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AssignBoardsGroupRequest {
+    pub board_ids: Vec<String>,
+    pub group_id: Option<String>,
+}
+
+fn sanitize_group_color(color: Option<&str>) -> String {
+    let raw = color.unwrap_or("#2563eb").trim();
+    if raw.len() == 7
+        && raw.starts_with('#')
+        && raw[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        raw.to_ascii_lowercase()
+    } else {
+        "#2563eb".to_string()
+    }
+}
+
+fn validate_group_name(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::BadRequest("Grup adı boş olamaz.".to_string()));
+    }
+    if trimmed.chars().count() > 60 {
+        return Err(ApiError::BadRequest(
+            "Grup adı en fazla 60 karakter olabilir.".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 /// `POST /api/login`
@@ -214,6 +256,162 @@ pub async fn delete_board(
 
     state.disconnect_agent(&id).await;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// `GET /api/groups`
+pub async fn list_groups(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<BoardGroup>>, ApiError> {
+    let groups = state.db.list_groups().await?;
+    Ok(Json(groups))
+}
+
+/// `POST /api/groups`
+pub async fn create_group(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertGroupRequest>,
+) -> Result<(StatusCode, Json<BoardGroup>), ApiError> {
+    let name = validate_group_name(&req.name)?;
+    let color = sanitize_group_color(req.color.as_deref());
+
+    let created = state.db.create_group(&name, &color).await.map_err(|err| {
+        if err.to_string().contains("UNIQUE") {
+            ApiError::BadRequest("Bu isimde bir grup zaten mevcut.".to_string())
+        } else {
+            ApiError::from(err)
+        }
+    })?;
+
+    if let Ok(all) = state.db.list_groups().await {
+        state.broadcast_ui(UiEvent::GroupsUpdated(all));
+    }
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// `PATCH /api/groups/{id}`
+pub async fn update_group(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpsertGroupRequest>,
+) -> Result<Json<BoardGroup>, ApiError> {
+    let name = validate_group_name(&req.name)?;
+    let color = sanitize_group_color(req.color.as_deref());
+
+    let updated = state
+        .db
+        .update_group(&id, &name, &color)
+        .await
+        .map_err(|err| {
+            if err.to_string().contains("UNIQUE") {
+                ApiError::BadRequest("Bu isimde bir grup zaten mevcut.".to_string())
+            } else {
+                ApiError::from(err)
+            }
+        })?
+        .ok_or_else(|| ApiError::NotFound("Grup bulunamadı.".to_string()))?;
+
+    if let Ok(all) = state.db.list_groups().await {
+        state.broadcast_ui(UiEvent::GroupsUpdated(all));
+    }
+    if let Ok(board_ids) = state.db.list_board_ids_in_group(&id).await {
+        for bid in board_ids {
+            if let Ok(Some(board)) = state.db.get_board(&bid).await {
+                state.broadcast_ui(UiEvent::BoardUpdated(board));
+            }
+        }
+    }
+    Ok(Json(updated))
+}
+
+/// `DELETE /api/groups/{id}`
+pub async fn delete_group(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let affected = state
+        .db
+        .delete_group(&id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Grup bulunamadı.".to_string()))?;
+
+    if let Ok(all) = state.db.list_groups().await {
+        state.broadcast_ui(UiEvent::GroupsUpdated(all));
+    }
+    for bid in affected {
+        if let Ok(Some(board)) = state.db.get_board(&bid).await {
+            state.broadcast_ui(UiEvent::BoardUpdated(board));
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `PATCH /api/boards/{id}/group`
+pub async fn set_board_group(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<SetBoardGroupRequest>,
+) -> Result<Json<BoardSummary>, ApiError> {
+    let group_id = req
+        .group_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let updated = state
+        .db
+        .set_board_group(&id, group_id)
+        .await
+        .map_err(|err| {
+            if err.to_string().contains("FOREIGN KEY") {
+                ApiError::BadRequest("Seçilen grup bulunamadı.".to_string())
+            } else {
+                ApiError::from(err)
+            }
+        })?
+        .ok_or_else(|| ApiError::NotFound("Tahta bulunamadı.".to_string()))?;
+
+    state.broadcast_ui(UiEvent::BoardUpdated(updated.clone()));
+    Ok(Json(updated))
+}
+
+/// `POST /api/boards/assign-group`
+pub async fn assign_boards_group(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AssignBoardsGroupRequest>,
+) -> Result<Json<Vec<BoardSummary>>, ApiError> {
+    if req.board_ids.is_empty() {
+        return Err(ApiError::BadRequest(
+            "En az bir tahta seçilmelidir.".to_string(),
+        ));
+    }
+    let group_id = req
+        .group_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let updated = state
+        .db
+        .assign_boards_to_group(&req.board_ids, group_id)
+        .await
+        .map_err(|err| {
+            if err.to_string().contains("FOREIGN KEY") {
+                ApiError::BadRequest("Seçilen grup bulunamadı.".to_string())
+            } else {
+                ApiError::from(err)
+            }
+        })?;
+
+    for board in &updated {
+        state.broadcast_ui(UiEvent::BoardUpdated(board.clone()));
+    }
+    Ok(Json(updated))
 }
 
 /// `GET /api/announcements`

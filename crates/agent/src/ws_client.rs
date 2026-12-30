@@ -458,6 +458,27 @@ async fn connect_and_run(
                                     let _ = tx.send(result);
                                 });
                             }
+                            Ok(ServerToAgent::CaptureScreenshot {
+                                request_id: _,
+                                max_width,
+                                quality,
+                            }) => {
+                                let server_url = config.server_url.clone();
+                                let token = config.token.clone();
+                                let board_id = config.board_id.clone();
+                                let session = detect_session(config);
+                                tokio::spawn(async move {
+                                    crate::screenshot::capture_and_upload_screenshot(
+                                        server_url,
+                                        token,
+                                        board_id,
+                                        max_width,
+                                        quality,
+                                        session,
+                                    )
+                                    .await;
+                                });
+                            }
                             Ok(ServerToAgent::Ping) => {
                                 debug!("Sunucudan uygulama Ping mesajı alındı");
                                 if ws_tx.send(Message::Pong(Vec::new().into())).await.is_err() {

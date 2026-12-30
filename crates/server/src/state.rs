@@ -5,9 +5,10 @@ use crate::config::Config;
 use crate::db::Db;
 use axum::body::Bytes;
 use chrono::Utc;
-use protocol::{ServerToAgent, UiEvent, VoiceState};
+use protocol::{ScreenshotMeta, ServerToAgent, UiEvent, VoiceState};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, watch, RwLock};
 use uuid::Uuid;
 
@@ -15,6 +16,13 @@ use uuid::Uuid;
 pub const AGENT_AUDIO_CHANNEL_CAPACITY: usize = 32;
 const MAX_STORED_CLIPS: usize = 20;
 const MAX_STORED_TRANSFERS: usize = 25;
+
+/// Sunucuda bellek içi önbellekte tutulan son tahta ekran görüntüsü.
+#[derive(Debug, Clone)]
+pub struct CachedScreenshot {
+    pub meta: ScreenshotMeta,
+    pub jpeg: Option<Bytes>,
+}
 
 /// Sunucuda saklanan WAV ses kaydı.
 #[derive(Debug, Clone)]
@@ -79,6 +87,8 @@ pub struct AppState {
     active_voice: RwLock<Option<ActiveVoiceSession>>,
     audio_clips: RwLock<VecDeque<StoredAudioClip>>,
     file_transfers: RwLock<VecDeque<StoredFileTransfer>>,
+    screenshots: RwLock<HashMap<String, CachedScreenshot>>,
+    screenshot_last_req: RwLock<HashMap<String, Instant>>,
 }
 
 impl AppState {
@@ -94,6 +104,8 @@ impl AppState {
             active_voice: RwLock::new(None),
             audio_clips: RwLock::new(VecDeque::new()),
             file_transfers: RwLock::new(VecDeque::new()),
+            screenshots: RwLock::new(HashMap::new()),
+            screenshot_last_req: RwLock::new(HashMap::new()),
         }
     }
 
@@ -348,5 +360,43 @@ impl AppState {
             .iter()
             .find(|t| t.transfer_id == transfer_id)
             .map(|t| (t.file_name.clone(), t.path.clone()))
+    }
+
+    /// Tahta başına aşırı sık ekran görüntüsü isteğini engeller (1 sn debounce; `force` atlar).
+    pub async fn allow_screenshot_request(&self, board_id: &str, force: bool) -> bool {
+        let now = Instant::now();
+        let mut map = self.screenshot_last_req.write().await;
+        if !force {
+            if let Some(prev) = map.get(board_id) {
+                if now.duration_since(*prev) < Duration::from_secs(1) {
+                    return false;
+                }
+            }
+        }
+        map.insert(board_id.to_string(), now);
+        true
+    }
+
+    /// Tahtadan gelen son ekran görüntüsü karesini önbelleğe kaydeder.
+    pub async fn store_screenshot(&self, board_id: String, meta: ScreenshotMeta, jpeg: Option<Bytes>) {
+        self.screenshots
+            .write()
+            .await
+            .insert(board_id, CachedScreenshot { meta, jpeg });
+    }
+
+    /// Belirtilen tahtanın önbellekteki son ekran görüntüsünü döndürür.
+    pub async fn get_screenshot(&self, board_id: &str) -> Option<CachedScreenshot> {
+        self.screenshots.read().await.get(board_id).cloned()
+    }
+
+    /// Önbellekteki tüm ekran görüntüsü üst verilerini döndürür.
+    pub async fn list_screenshot_metas(&self) -> Vec<ScreenshotMeta> {
+        self.screenshots
+            .read()
+            .await
+            .values()
+            .map(|c| c.meta.clone())
+            .collect()
     }
 }

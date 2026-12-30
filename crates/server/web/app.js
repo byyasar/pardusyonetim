@@ -65,6 +65,15 @@
     recordings: [],
     activeFileTransferId: null,
     fileTransferResults: new Map(),
+    groups: [],
+    boardGroupFilter: "__all__",
+    activeMainTab: "manage",
+    screensGroupFilter: "__all__",
+    screensOnlineOnly: true,
+    screensIntervalSecs: 10,
+    screensTimer: null,
+    screenshots: new Map(),
+    lightboxBoardId: null,
   };
 
   const dom = {
@@ -83,6 +92,42 @@
     topbarVoiceStopBtn: document.getElementById("topbar-voice-stop-btn"),
     currentUser: document.getElementById("current-user"),
     logoutBtn: document.getElementById("logout-btn"),
+
+    navTabManage: document.getElementById("nav-tab-manage"),
+    navTabScreens: document.getElementById("nav-tab-screens"),
+    manageView: document.getElementById("manage-view"),
+    screensView: document.getElementById("screens-view"),
+
+    boardGroupFilter: document.getElementById("board-group-filter"),
+    manageGroupsBtn: document.getElementById("manage-groups-btn"),
+    bulkGroupBar: document.getElementById("bulk-group-bar"),
+    bulkAssignGroupSelect: document.getElementById("bulk-assign-group-select"),
+    bulkAssignGroupBtn: document.getElementById("bulk-assign-group-btn"),
+
+    screensSummary: document.getElementById("screens-summary"),
+    screensLastRefresh: document.getElementById("screens-last-refresh"),
+    screensGroupFilter: document.getElementById("screens-group-filter"),
+    screensOnlineOnly: document.getElementById("screens-online-only"),
+    screensIntervalSelect: document.getElementById("screens-interval-select"),
+    screensSizeSelect: document.getElementById("screens-size-select"),
+    screensRefreshBtn: document.getElementById("screens-refresh-btn"),
+    screensGrid: document.getElementById("screens-grid"),
+
+    renameBoardGroup: document.getElementById("rename-board-group"),
+    groupsModal: document.getElementById("groups-modal"),
+    groupCreateForm: document.getElementById("group-create-form"),
+    groupNameInput: document.getElementById("group-name-input"),
+    groupColorInput: document.getElementById("group-color-input"),
+    groupsError: document.getElementById("groups-error"),
+    groupsManageList: document.getElementById("groups-manage-list"),
+
+    screenLightboxModal: document.getElementById("screen-lightbox-modal"),
+    lightboxTitle: document.getElementById("lightbox-title"),
+    lightboxMeta: document.getElementById("lightbox-meta"),
+    lightboxRefreshBtn: document.getElementById("lightbox-refresh-btn"),
+    lightboxDownloadLink: document.getElementById("lightbox-download-link"),
+    lightboxImage: document.getElementById("lightbox-image"),
+    lightboxEmpty: document.getElementById("lightbox-empty"),
 
     tabBtnText: document.getElementById("tab-btn-text"),
     tabBtnVoice: document.getElementById("tab-btn-voice"),
@@ -296,7 +341,7 @@
   }
 
   async function refreshAllData() {
-    const [boards, announcements, recent, quickReplies, voiceStatus, recordings] =
+    const [boards, announcements, recent, quickReplies, voiceStatus, recordings, groups, shotMetas] =
       await Promise.all([
         apiRequest("/api/boards"),
         apiRequest("/api/announcements?limit=100"),
@@ -304,6 +349,8 @@
         apiRequest("/api/settings/quick-replies"),
         apiRequest("/api/voice/status").catch(() => null),
         apiRequest("/api/voice/recordings").catch(() => []),
+        apiRequest("/api/groups").catch(() => []),
+        apiRequest("/api/screenshots/meta").catch(() => []),
       ]);
 
     state.boards = Array.isArray(boards) ? boards : [];
@@ -321,7 +368,16 @@
       state.voiceServerState = voiceStatus;
     }
     state.recordings = Array.isArray(recordings) ? recordings : [];
+    state.groups = Array.isArray(groups) ? groups : [];
+    if (Array.isArray(shotMetas)) {
+      for (const m of shotMetas) {
+        if (m && m.board_id) {
+          state.screenshots.set(m.board_id, m);
+        }
+      }
+    }
 
+    syncGroupSelects();
     renderBoards();
     renderRecentMessages();
     renderQuickRepliesPreview();
@@ -330,6 +386,9 @@
     renderVoiceUi();
     renderRecordingHistory();
     renderFileSendUi();
+    if (state.activeMainTab === "screens") {
+      renderScreensGrid();
+    }
 
     if (
       state.selectedAnnouncementId &&
@@ -455,6 +514,9 @@
       updateComposeState();
       renderVoiceUi();
       renderFileSendUi();
+      if (state.activeMainTab === "screens") {
+        renderScreensGrid();
+      }
     } else if (evt.type === "AnnouncementCreated") {
       const exists = state.announcements.some((a) => a.id === evt.id);
       if (!exists) {
@@ -492,6 +554,32 @@
         state.fileTransferResults.set(evt.board_id, evt);
         renderFileTransferResults();
       }
+    } else if (evt.type === "GroupsUpdated") {
+      const list = Array.isArray(evt)
+        ? evt
+        : Object.keys(evt)
+            .filter((k) => k !== "type")
+            .map((k) => evt[k]);
+      if (Array.isArray(list)) {
+        // Serde adjacently/externally tagged veya array payload desteği
+        apiRequest("/api/groups")
+          .then((fresh) => {
+            state.groups = Array.isArray(fresh) ? fresh : [];
+            syncGroupSelects();
+            renderGroupsManageList();
+          })
+          .catch(() => {});
+      }
+    } else if (evt.type === "ScreenshotUpdated") {
+      if (evt.board_id) {
+        state.screenshots.set(evt.board_id, evt);
+        if (state.activeMainTab === "screens") {
+          renderScreensGrid();
+        }
+        if (state.lightboxBoardId === evt.board_id) {
+          updateLightboxDisplay(evt.board_id);
+        }
+      }
     }
   }
 
@@ -515,26 +603,41 @@
     });
   }
 
-  function renderBoards() {
+  function getFilteredBoards(filterValue) {
     const sorted = sortBoards(state.boards);
-    const onlineCount = sorted.filter((b) => b.online).length;
+    if (!filterValue || filterValue === "__all__") {
+      return sorted;
+    }
+    if (filterValue === "__ungrouped__") {
+      return sorted.filter((b) => !b.group_id);
+    }
+    return sorted.filter((b) => b.group_id === filterValue);
+  }
 
-    dom.boardsSummary.textContent = `${onlineCount} / ${sorted.length} çevrimiçi`;
+  function renderBoards() {
+    const visible = getFilteredBoards(state.boardGroupFilter);
+    const totalOnline = state.boards.filter((b) => b.online).length;
+
+    dom.boardsSummary.textContent = `${totalOnline} / ${state.boards.length} çevrimiçi`;
     dom.selectedCountBadge.textContent = `${state.selectedBoardIds.size} seçili`;
+    dom.bulkGroupBar.classList.toggle("hidden", state.selectedBoardIds.size === 0);
 
     dom.boardsList.replaceChildren();
 
-    if (sorted.length === 0) {
+    if (visible.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "Henüz kayıtlı akıllı tahta yok.";
+      empty.textContent =
+        state.boards.length === 0
+          ? "Henüz kayıtlı akıllı tahta yok."
+          : "Bu grupta kayıtlı tahta bulunmuyor.";
       dom.boardsList.appendChild(empty);
       return;
     }
 
     const fragment = document.createDocumentFragment();
 
-    for (const board of sorted) {
+    for (const board of visible) {
       const isSelected = state.selectedBoardIds.has(board.id);
 
       const item = document.createElement("div");
@@ -587,6 +690,19 @@
         verBadge.title = "Ajan sürümü";
         verBadge.textContent = `v${board.agent_version}`;
         badges.appendChild(verBadge);
+      }
+
+      if (board.group_name) {
+        const grpBadge = document.createElement("span");
+        grpBadge.className = "badge badge-group";
+        const grpDot = document.createElement("span");
+        grpDot.className = "group-dot";
+        grpDot.style.backgroundColor = board.group_color || "#2563eb";
+        const grpTxt = document.createElement("span");
+        grpTxt.textContent = board.group_name;
+        grpBadge.appendChild(grpDot);
+        grpBadge.appendChild(grpTxt);
+        badges.appendChild(grpBadge);
       }
 
       if (board.active_user) {
@@ -1979,11 +2095,16 @@
 
   function closeModal(modalEl) {
     modalEl.classList.add("hidden");
+    if (modalEl === dom.screenLightboxModal) {
+      state.lightboxBoardId = null;
+    }
   }
 
   function openRenameModal(board) {
     dom.renameBoardId.value = board.id;
     dom.renameBoardInput.value = board.name;
+    syncGroupSelects();
+    dom.renameBoardGroup.value = board.group_id || "";
     hideAlert(dom.renameError);
     openModal(dom.renameModal);
     dom.renameBoardInput.focus();
@@ -1994,6 +2115,7 @@
     event.preventDefault();
     const id = dom.renameBoardId.value;
     const name = dom.renameBoardInput.value.trim();
+    const groupId = dom.renameBoardGroup.value || null;
 
     if (!name) {
       showAlert(dom.renameError, "Sınıf / tahta adı boş olamaz.");
@@ -2001,19 +2123,476 @@
     }
 
     try {
+      await apiRequest(`/api/boards/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      });
       const updated = await apiRequest(
-        `/api/boards/${encodeURIComponent(id)}`,
+        `/api/boards/${encodeURIComponent(id)}/group`,
         {
           method: "PATCH",
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ group_id: groupId }),
         }
       );
       upsertBoard(updated);
       renderBoards();
+      if (state.activeMainTab === "screens") {
+        renderScreensGrid();
+      }
       closeModal(dom.renameModal);
-      showToast("Sınıf adı güncellendi.", "success");
+      showToast("Tahta bilgileri güncellendi.", "success");
     } catch (err) {
-      showAlert(dom.renameError, err.message || "Ad güncellenemedi.");
+      showAlert(dom.renameError, err.message || "Tahta güncellenemedi.");
+    }
+  }
+
+  /* ==================== BİLGİSAYAR GRUPLARI ==================== */
+
+  function populateGroupSelect(selectEl, includeAllAndUngrouped, currentValue) {
+    if (!selectEl) return;
+    selectEl.replaceChildren();
+
+    if (includeAllAndUngrouped) {
+      const allOpt = document.createElement("option");
+      allOpt.value = "__all__";
+      allOpt.textContent = "Tüm Gruplar";
+      selectEl.appendChild(allOpt);
+
+      const unOpt = document.createElement("option");
+      unOpt.value = "__ungrouped__";
+      unOpt.textContent = "Grupsuz";
+      selectEl.appendChild(unOpt);
+    } else {
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "Grupsuz";
+      selectEl.appendChild(noneOpt);
+    }
+
+    for (const grp of state.groups) {
+      const opt = document.createElement("option");
+      opt.value = grp.id;
+      opt.textContent = grp.name;
+      selectEl.appendChild(opt);
+    }
+
+    if (
+      currentValue !== undefined &&
+      [...selectEl.options].some((o) => o.value === currentValue)
+    ) {
+      selectEl.value = currentValue;
+    }
+  }
+
+  function syncGroupSelects() {
+    populateGroupSelect(dom.boardGroupFilter, true, state.boardGroupFilter);
+    populateGroupSelect(dom.screensGroupFilter, true, state.screensGroupFilter);
+    populateGroupSelect(
+      dom.bulkAssignGroupSelect,
+      false,
+      dom.bulkAssignGroupSelect ? dom.bulkAssignGroupSelect.value : ""
+    );
+    populateGroupSelect(
+      dom.renameBoardGroup,
+      false,
+      dom.renameBoardGroup ? dom.renameBoardGroup.value : ""
+    );
+  }
+
+  function openGroupsModal() {
+    hideAlert(dom.groupsError);
+    dom.groupNameInput.value = "";
+    renderGroupsManageList();
+    openModal(dom.groupsModal);
+    dom.groupNameInput.focus();
+  }
+
+  function renderGroupsManageList() {
+    if (!dom.groupsManageList) return;
+    dom.groupsManageList.replaceChildren();
+
+    if (state.groups.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Henüz grup oluşturulmadı. Yukarıdan yeni grup ekleyebilirsiniz.";
+      dom.groupsManageList.appendChild(empty);
+      return;
+    }
+
+    for (const grp of state.groups) {
+      const count = state.boards.filter((b) => b.group_id === grp.id).length;
+      const row = document.createElement("div");
+      row.className = "group-manage-row";
+
+      const colorInput = document.createElement("input");
+      colorInput.type = "color";
+      colorInput.className = "color-picker-input";
+      colorInput.value = grp.color || "#2563eb";
+
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.maxLength = 60;
+      nameInput.value = grp.name;
+
+      const countTag = document.createElement("span");
+      countTag.className = "group-count-tag";
+      countTag.textContent = `${count} tahta`;
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn btn-secondary btn-sm";
+      saveBtn.textContent = "Kaydet";
+      saveBtn.addEventListener("click", async () => {
+        hideAlert(dom.groupsError);
+        const newName = nameInput.value.trim();
+        if (!newName) {
+          showAlert(dom.groupsError, "Grup adı boş olamaz.");
+          return;
+        }
+        try {
+          await apiRequest(`/api/groups/${encodeURIComponent(grp.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ name: newName, color: colorInput.value }),
+          });
+          const [freshGroups, freshBoards] = await Promise.all([
+            apiRequest("/api/groups"),
+            apiRequest("/api/boards"),
+          ]);
+          state.groups = Array.isArray(freshGroups) ? freshGroups : [];
+          state.boards = Array.isArray(freshBoards) ? freshBoards : [];
+          syncGroupSelects();
+          renderGroupsManageList();
+          renderBoards();
+          if (state.activeMainTab === "screens") renderScreensGrid();
+          showToast("Grup güncellendi.", "success");
+        } catch (err) {
+          showAlert(dom.groupsError, err.message || "Grup güncellenemedi.");
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-sm";
+      delBtn.title = "Grubu sil (tahtalar Grupsuz olur)";
+      delBtn.textContent = "🗑️";
+      delBtn.addEventListener("click", async () => {
+        hideAlert(dom.groupsError);
+        try {
+          await apiRequest(`/api/groups/${encodeURIComponent(grp.id)}`, {
+            method: "DELETE",
+          });
+          const [freshGroups, freshBoards] = await Promise.all([
+            apiRequest("/api/groups"),
+            apiRequest("/api/boards"),
+          ]);
+          state.groups = Array.isArray(freshGroups) ? freshGroups : [];
+          state.boards = Array.isArray(freshBoards) ? freshBoards : [];
+          if (state.boardGroupFilter === grp.id) state.boardGroupFilter = "__all__";
+          if (state.screensGroupFilter === grp.id) state.screensGroupFilter = "__all__";
+          syncGroupSelects();
+          renderGroupsManageList();
+          renderBoards();
+          if (state.activeMainTab === "screens") renderScreensGrid();
+          showToast(`"${grp.name}" grubu silindi.`, "info");
+        } catch (err) {
+          showAlert(dom.groupsError, err.message || "Grup silinemedi.");
+        }
+      });
+
+      row.appendChild(colorInput);
+      row.appendChild(nameInput);
+      row.appendChild(countTag);
+      row.appendChild(saveBtn);
+      row.appendChild(delBtn);
+      dom.groupsManageList.appendChild(row);
+    }
+  }
+
+  async function handleCreateGroup(event) {
+    event.preventDefault();
+    hideAlert(dom.groupsError);
+    const name = dom.groupNameInput.value.trim();
+    const color = dom.groupColorInput.value || "#2563eb";
+    if (!name) {
+      showAlert(dom.groupsError, "Grup adı boş olamaz.");
+      return;
+    }
+
+    try {
+      await apiRequest("/api/groups", {
+        method: "POST",
+        body: JSON.stringify({ name, color }),
+      });
+      dom.groupNameInput.value = "";
+      const freshGroups = await apiRequest("/api/groups");
+      state.groups = Array.isArray(freshGroups) ? freshGroups : [];
+      syncGroupSelects();
+      renderGroupsManageList();
+      showToast(`"${name}" grubu oluşturuldu.`, "success");
+    } catch (err) {
+      showAlert(dom.groupsError, err.message || "Grup oluşturulamadı.");
+    }
+  }
+
+  async function handleBulkAssignGroup() {
+    const ids = [...state.selectedBoardIds];
+    if (ids.length === 0) return;
+    const groupId = dom.bulkAssignGroupSelect.value || null;
+
+    dom.bulkAssignGroupBtn.disabled = true;
+    try {
+      const updated = await apiRequest("/api/boards/assign-group", {
+        method: "POST",
+        body: JSON.stringify({ board_ids: ids, group_id: groupId }),
+      });
+      if (Array.isArray(updated)) {
+        for (const b of updated) upsertBoard(b);
+      }
+      renderBoards();
+      if (state.activeMainTab === "screens") renderScreensGrid();
+      showToast(`${ids.length} tahtanın grubu güncellendi.`, "success");
+    } catch (err) {
+      showToast(err.message || "Grup atanamadı.", "error");
+    } finally {
+      dom.bulkAssignGroupBtn.disabled = false;
+    }
+  }
+
+  /* ==================== EKRAN ÖNİZLEME SEKMESİ ==================== */
+
+  function switchMainTab(tab) {
+    const isScreens = tab === "screens";
+    state.activeMainTab = isScreens ? "screens" : "manage";
+
+    dom.navTabManage.classList.toggle("active", !isScreens);
+    dom.navTabManage.setAttribute("aria-selected", String(!isScreens));
+    dom.navTabScreens.classList.toggle("active", isScreens);
+    dom.navTabScreens.setAttribute("aria-selected", String(isScreens));
+
+    dom.manageView.classList.toggle("hidden", isScreens);
+    dom.screensView.classList.toggle("hidden", !isScreens);
+
+    if (isScreens) {
+      renderScreensGrid();
+      requestVisibleScreenshots(false);
+      restartScreensTimer();
+    } else {
+      stopScreensTimer();
+    }
+  }
+
+  function getScreenPreviewBoards() {
+    let list = getFilteredBoards(state.screensGroupFilter);
+    if (state.screensOnlineOnly) {
+      list = list.filter((b) => b.online);
+    }
+    return list;
+  }
+
+  function stopScreensTimer() {
+    if (state.screensTimer) {
+      window.clearInterval(state.screensTimer);
+      state.screensTimer = null;
+    }
+  }
+
+  function restartScreensTimer() {
+    stopScreensTimer();
+    if (state.activeMainTab !== "screens") return;
+    const secs = state.screensIntervalSecs;
+    if (!secs || secs <= 0) return;
+
+    state.screensTimer = window.setInterval(() => {
+      if (state.activeMainTab === "screens" && !document.hidden) {
+        requestVisibleScreenshots(false);
+      }
+    }, secs * 1000);
+  }
+
+  async function requestVisibleScreenshots(force) {
+    const boards = getScreenPreviewBoards().filter((b) => b.online);
+    if (boards.length === 0) return;
+
+    try {
+      await apiRequest("/api/screenshots/request", {
+        method: "POST",
+        body: JSON.stringify({
+          board_ids: boards.map((b) => b.id),
+          max_width: 640,
+          quality: 65,
+          force: Boolean(force),
+        }),
+      });
+      dom.screensLastRefresh.textContent = `Son istek: ${formatTimeShort(
+        new Date().toISOString()
+      )}`;
+    } catch {
+      // Sessizce yok say
+    }
+  }
+
+  async function requestSingleHighResScreenshot(boardId) {
+    try {
+      await apiRequest("/api/screenshots/request", {
+        method: "POST",
+        body: JSON.stringify({
+          board_ids: [boardId],
+          max_width: 1280,
+          quality: 78,
+          force: true,
+        }),
+      });
+    } catch {
+      // Sessizce yok say
+    }
+  }
+
+  function renderScreensGrid() {
+    const boards = getScreenPreviewBoards();
+    const onlineCount = boards.filter((b) => b.online).length;
+    dom.screensSummary.textContent = `${onlineCount} açık / ${boards.length} tahta`;
+    dom.screensGrid.replaceChildren();
+
+    if (boards.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = state.screensOnlineOnly
+        ? "Bu filtrede çevrimiçi tahta bulunmuyor."
+        : "Gösterilecek tahta bulunmuyor.";
+      dom.screensGrid.appendChild(empty);
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (const board of boards) {
+      const meta = state.screenshots.get(board.id);
+      const card = document.createElement("article");
+      card.className = `screen-card${board.online ? "" : " offline"}`;
+      card.addEventListener("click", () => openScreenLightbox(board.id));
+
+      const head = document.createElement("div");
+      head.className = "screen-card-head";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "screen-card-title";
+      const dot = document.createElement("span");
+      dot.className = `status-dot ${board.online ? "dot-online" : "dot-offline"}`;
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = board.name;
+      titleWrap.appendChild(dot);
+      titleWrap.appendChild(nameSpan);
+
+      head.appendChild(titleWrap);
+
+      if (board.group_name) {
+        const grp = document.createElement("span");
+        grp.className = "badge badge-group";
+        const gdot = document.createElement("span");
+        gdot.className = "group-dot";
+        gdot.style.backgroundColor = board.group_color || "#2563eb";
+        const gtxt = document.createElement("span");
+        gtxt.textContent = board.group_name;
+        grp.appendChild(gdot);
+        grp.appendChild(gtxt);
+        head.appendChild(grp);
+      }
+
+      const stage = document.createElement("div");
+      stage.className = "screen-preview-stage";
+
+      if (!board.online) {
+        const ph = document.createElement("div");
+        ph.className = "screen-placeholder";
+        ph.textContent = "Tahta çevrimdışı";
+        stage.appendChild(ph);
+      } else if (meta && meta.error) {
+        const ph = document.createElement("div");
+        ph.className = "screen-placeholder";
+        ph.textContent = meta.error;
+        stage.appendChild(ph);
+      } else if (meta && meta.size_bytes > 0) {
+        const img = document.createElement("img");
+        img.className = "screen-preview-img";
+        img.alt = `${board.name} ekran görüntüsü`;
+        img.src = `/api/boards/${encodeURIComponent(
+          board.id
+        )}/screenshot?t=${encodeURIComponent(meta.captured_at)}`;
+        stage.appendChild(img);
+      } else {
+        const ph = document.createElement("div");
+        ph.className = "screen-placeholder";
+        ph.textContent = "Ekran görüntüsü bekleniyor...";
+        stage.appendChild(ph);
+      }
+
+      const foot = document.createElement("div");
+      foot.className = "screen-card-foot";
+
+      const leftInfo = document.createElement("span");
+      const parts = [];
+      if (board.active_user) parts.push(board.active_user);
+      if (board.is_locked) parts.push("🔒 Kilitli");
+      leftInfo.textContent = parts.join(" • ") || (board.online ? "Açık" : "Kapalı");
+
+      const rightInfo = document.createElement("span");
+      if (meta && meta.captured_at) {
+        rightInfo.textContent = formatTimeShort(meta.captured_at);
+      } else {
+        rightInfo.textContent = "—";
+      }
+
+      foot.appendChild(leftInfo);
+      foot.appendChild(rightInfo);
+
+      card.appendChild(head);
+      card.appendChild(stage);
+      card.appendChild(foot);
+      fragment.appendChild(card);
+    }
+
+    dom.screensGrid.appendChild(fragment);
+  }
+
+  function openScreenLightbox(boardId) {
+    state.lightboxBoardId = boardId;
+    updateLightboxDisplay(boardId);
+    openModal(dom.screenLightboxModal);
+    const board = state.boards.find((b) => b.id === boardId);
+    if (board && board.online) {
+      requestSingleHighResScreenshot(boardId);
+    }
+  }
+
+  function updateLightboxDisplay(boardId) {
+    const board = state.boards.find((b) => b.id === boardId);
+    const meta = state.screenshots.get(boardId);
+    dom.lightboxTitle.textContent = board ? `${board.name} — Ekran Önizleme` : "Ekran Önizleme";
+
+    if (meta && meta.captured_at) {
+      const dims = meta.width && meta.height ? ` • ${meta.width}×${meta.height}` : "";
+      dom.lightboxMeta.textContent = `Son kare: ${formatTimeShort(meta.captured_at)}${dims}`;
+    } else {
+      dom.lightboxMeta.textContent = board && !board.online ? "Tahta çevrimdışı" : "Yükleniyor...";
+    }
+
+    if (meta && !meta.error && meta.size_bytes > 0) {
+      const url = `/api/boards/${encodeURIComponent(
+        boardId
+      )}/screenshot?t=${encodeURIComponent(meta.captured_at)}`;
+      dom.lightboxImage.src = url;
+      dom.lightboxImage.classList.remove("hidden");
+      dom.lightboxEmpty.classList.add("hidden");
+      dom.lightboxDownloadLink.href = url;
+      dom.lightboxDownloadLink.download = `${(board ? board.name : boardId).replace(/\s+/g, "_")}.jpg`;
+    } else {
+      dom.lightboxImage.classList.add("hidden");
+      dom.lightboxEmpty.classList.remove("hidden");
+      dom.lightboxEmpty.textContent =
+        meta && meta.error
+          ? meta.error
+          : board && !board.online
+          ? "Tahta çevrimdışı."
+          : "Yüksek çözünürlüklü kare isteniyor...";
     }
   }
 
@@ -2174,6 +2753,7 @@
     });
 
     dom.logoutBtn.addEventListener("click", async () => {
+      stopScreensTimer();
       await stopVoiceBroadcast();
       disconnectWs();
       try {
@@ -2189,7 +2769,9 @@
     });
 
     dom.selectAllBtn.addEventListener("click", () => {
-      state.selectedBoardIds = new Set(state.boards.map((b) => b.id));
+      state.selectedBoardIds = new Set(
+        getFilteredBoards(state.boardGroupFilter).map((b) => b.id)
+      );
       renderBoards();
       updateComposeState();
       renderVoiceUi();
@@ -2198,7 +2780,9 @@
 
     dom.selectOnlineBtn.addEventListener("click", () => {
       state.selectedBoardIds = new Set(
-        state.boards.filter((b) => b.online).map((b) => b.id)
+        getFilteredBoards(state.boardGroupFilter)
+          .filter((b) => b.online)
+          .map((b) => b.id)
       );
       renderBoards();
       updateComposeState();
@@ -2212,6 +2796,62 @@
       updateComposeState();
       renderVoiceUi();
       renderFileSendUi();
+    });
+
+    // Ana üst sekmeler (Duyuru & Yönetim | Ekran Önizleme)
+    for (const navBtn of document.querySelectorAll("[data-main-tab]")) {
+      navBtn.addEventListener("click", () => {
+        switchMainTab(navBtn.getAttribute("data-main-tab"));
+      });
+    }
+
+    // Bilgisayar grupları olayları
+    dom.boardGroupFilter.addEventListener("change", () => {
+      state.boardGroupFilter = dom.boardGroupFilter.value;
+      renderBoards();
+    });
+    dom.manageGroupsBtn.addEventListener("click", openGroupsModal);
+    dom.groupCreateForm.addEventListener("submit", handleCreateGroup);
+    dom.bulkAssignGroupBtn.addEventListener("click", handleBulkAssignGroup);
+
+    // Ekran Önizleme sekmesi olayları
+    dom.screensGroupFilter.addEventListener("change", () => {
+      state.screensGroupFilter = dom.screensGroupFilter.value;
+      renderScreensGrid();
+      requestVisibleScreenshots(false);
+    });
+    dom.screensOnlineOnly.addEventListener("change", () => {
+      state.screensOnlineOnly = dom.screensOnlineOnly.checked;
+      renderScreensGrid();
+    });
+    dom.screensIntervalSelect.addEventListener("change", () => {
+      state.screensIntervalSecs = Number(dom.screensIntervalSelect.value) || 0;
+      restartScreensTimer();
+    });
+    dom.screensSizeSelect.addEventListener("change", () => {
+      const sz = dom.screensSizeSelect.value;
+      dom.screensGrid.classList.remove(
+        "screens-size-sm",
+        "screens-size-md",
+        "screens-size-lg"
+      );
+      dom.screensGrid.classList.add(`screens-size-${sz}`);
+    });
+    dom.screensRefreshBtn.addEventListener("click", () => {
+      requestVisibleScreenshots(true);
+    });
+    dom.lightboxRefreshBtn.addEventListener("click", () => {
+      if (state.lightboxBoardId) {
+        requestSingleHighResScreenshot(state.lightboxBoardId);
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopScreensTimer();
+      } else if (state.activeMainTab === "screens") {
+        requestVisibleScreenshots(false);
+        restartScreensTimer();
+      }
     });
 
     // Yazılı Duyuru / Sesli Anons / Dosya Gönder sekme geçişi

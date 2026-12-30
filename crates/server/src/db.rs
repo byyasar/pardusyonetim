@@ -2,8 +2,8 @@
 
 use chrono::Utc;
 use protocol::{
-    AnnouncementSummary, BoardSummary, DeliveryRecord, DeliveryStatus, ProtocolError, ReplyType,
-    DEFAULT_QUICK_REPLIES, MAX_ANNOUNCEMENT_CHARS,
+    AnnouncementSummary, BoardGroup, BoardSummary, DeliveryRecord, DeliveryStatus, ProtocolError,
+    ReplyType, DEFAULT_QUICK_REPLIES, MAX_ANNOUNCEMENT_CHARS,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{FromRow, SqlitePool};
@@ -42,6 +42,9 @@ struct BoardRow {
     is_locked: bool,
     online: bool,
     agent_version: String,
+    group_id: Option<String>,
+    group_name: Option<String>,
+    group_color: Option<String>,
     last_seen_at: String,
     created_at: String,
 }
@@ -57,7 +60,29 @@ impl From<BoardRow> for BoardSummary {
             is_locked: row.is_locked,
             online: row.online,
             agent_version: row.agent_version,
+            group_id: row.group_id,
+            group_name: row.group_name,
+            group_color: row.group_color,
             last_seen_at: row.last_seen_at,
+            created_at: row.created_at,
+        }
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct GroupRow {
+    id: String,
+    name: String,
+    color: String,
+    created_at: String,
+}
+
+impl From<GroupRow> for BoardGroup {
+    fn from(row: GroupRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            color: row.color,
             created_at: row.created_at,
         }
     }
@@ -254,9 +279,13 @@ impl Db {
     pub async fn list_boards(&self) -> Result<Vec<BoardSummary>, DbError> {
         let rows = sqlx::query_as::<_, BoardRow>(
             r#"
-            SELECT id, name, hostname, ip, active_user, is_locked, online, agent_version, last_seen_at, created_at
-            FROM boards
-            ORDER BY online DESC, name ASC, id ASC
+            SELECT
+                b.id, b.name, b.hostname, b.ip, b.active_user, b.is_locked, b.online,
+                b.agent_version, b.group_id, g.name AS group_name, g.color AS group_color,
+                b.last_seen_at, b.created_at
+            FROM boards b
+            LEFT JOIN board_groups g ON g.id = b.group_id
+            ORDER BY b.online DESC, b.name ASC, b.id ASC
             "#,
         )
         .fetch_all(&self.pool)
@@ -269,9 +298,13 @@ impl Db {
     pub async fn get_board(&self, board_id: &str) -> Result<Option<BoardSummary>, DbError> {
         let row = sqlx::query_as::<_, BoardRow>(
             r#"
-            SELECT id, name, hostname, ip, active_user, is_locked, online, agent_version, last_seen_at, created_at
-            FROM boards
-            WHERE id = ?1
+            SELECT
+                b.id, b.name, b.hostname, b.ip, b.active_user, b.is_locked, b.online,
+                b.agent_version, b.group_id, g.name AS group_name, g.color AS group_color,
+                b.last_seen_at, b.created_at
+            FROM boards b
+            LEFT JOIN board_groups g ON g.id = b.group_id
+            WHERE b.id = ?1
             "#,
         )
         .bind(board_id)
@@ -279,6 +312,135 @@ impl Db {
         .await?;
 
         Ok(row.map(BoardSummary::from))
+    }
+
+    /// Tüm bilgisayar gruplarını alfabetik sırada döndürür.
+    pub async fn list_groups(&self) -> Result<Vec<BoardGroup>, DbError> {
+        let rows = sqlx::query_as::<_, GroupRow>(
+            r#"
+            SELECT id, name, color, created_at
+            FROM board_groups
+            ORDER BY name COLLATE NOCASE ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows.into_iter().map(BoardGroup::from).collect())
+    }
+
+    /// Yeni bilgisayar grubu oluşturur.
+    pub async fn create_group(&self, name: &str, color: &str) -> Result<BoardGroup, DbError> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            r#"
+            INSERT INTO board_groups (id, name, color, created_at)
+            VALUES (?1, ?2, ?3, ?4)
+            "#,
+        )
+        .bind(&id)
+        .bind(name)
+        .bind(color)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(BoardGroup {
+            id,
+            name: name.to_string(),
+            color: color.to_string(),
+            created_at: now,
+        })
+    }
+
+    /// Mevcut bilgisayar grubunun adını ve rengini günceller.
+    pub async fn update_group(
+        &self,
+        group_id: &str,
+        name: &str,
+        color: &str,
+    ) -> Result<Option<BoardGroup>, DbError> {
+        let result = sqlx::query("UPDATE board_groups SET name = ?1, color = ?2 WHERE id = ?3")
+            .bind(name)
+            .bind(color)
+            .bind(group_id)
+            .execute(&self.pool)
+            .await?;
+
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+
+        let row = sqlx::query_as::<_, GroupRow>(
+            "SELECT id, name, color, created_at FROM board_groups WHERE id = ?1",
+        )
+        .bind(group_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(BoardGroup::from))
+    }
+
+    /// Grubu siler ve önceden bu grupta olan tahta kimliklerini döndürür (tahtalar Grupsuz olur).
+    pub async fn delete_group(&self, group_id: &str) -> Result<Option<Vec<String>>, DbError> {
+        let affected: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM boards WHERE group_id = ?1")
+                .bind(group_id)
+                .fetch_all(&self.pool)
+                .await?;
+
+        let result = sqlx::query("DELETE FROM board_groups WHERE id = ?1")
+            .bind(group_id)
+            .execute(&self.pool)
+            .await?;
+
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        Ok(Some(affected))
+    }
+
+    /// Bir grubun üyesi olan tahta kimliklerini döndürür.
+    pub async fn list_board_ids_in_group(&self, group_id: &str) -> Result<Vec<String>, DbError> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM boards WHERE group_id = ?1")
+            .bind(group_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(ids)
+    }
+
+    /// Tek bir tahtayı belirtilen gruba atar (`None` ise gruptan çıkarır).
+    pub async fn set_board_group(
+        &self,
+        board_id: &str,
+        group_id: Option<&str>,
+    ) -> Result<Option<BoardSummary>, DbError> {
+        let result = sqlx::query("UPDATE boards SET group_id = ?1 WHERE id = ?2")
+            .bind(group_id)
+            .bind(board_id)
+            .execute(&self.pool)
+            .await?;
+
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_board(board_id).await
+    }
+
+    /// Birden fazla tahtayı topluca belirtilen gruba atar.
+    pub async fn assign_boards_to_group(
+        &self,
+        board_ids: &[String],
+        group_id: Option<&str>,
+    ) -> Result<Vec<BoardSummary>, DbError> {
+        let mut updated = Vec::new();
+        for board_id in board_ids {
+            if let Some(board) = self.set_board_group(board_id, group_id).await? {
+                updated.push(board);
+            }
+        }
+        Ok(updated)
     }
 
     /// Yönetici tarafından tahta adını günceller.
