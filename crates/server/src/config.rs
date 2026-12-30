@@ -1,6 +1,7 @@
 //! Sunucu yapılandırma yönetimi (ortam değişkenleri ve güvenli varsayılanlar).
 
 use std::env;
+use std::path::PathBuf;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -13,6 +14,7 @@ pub struct Config {
     pub admin_user: String,
     pub admin_password: String,
     pub cookie_secure: bool,
+    pub updates_dir: PathBuf,
 }
 
 impl Config {
@@ -69,6 +71,12 @@ impl Config {
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
 
+        let updates_dir = env::var("UPDATES_DIR")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("updates"));
+
         Self {
             bind_addr,
             database_url,
@@ -76,6 +84,7 @@ impl Config {
             admin_user,
             admin_password,
             cookie_secure,
+            updates_dir,
         }
     }
 }

@@ -3,6 +3,8 @@
 pub mod config;
 pub mod popup_runner;
 pub mod session;
+pub mod tray;
+pub mod updater;
 pub mod ws_client;
 
 pub use config::AgentConfig;

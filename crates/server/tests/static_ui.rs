@@ -18,6 +18,7 @@ async fn start_test_server() -> SocketAddr {
         admin_user: "admin".to_string(),
         admin_password: "secret".to_string(),
         cookie_secure: false,
+        updates_dir: std::path::PathBuf::from("updates"),
     };
 
     let state = Arc::new(AppState::new(db, config));

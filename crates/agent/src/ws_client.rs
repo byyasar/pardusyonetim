@@ -3,6 +3,8 @@
 use crate::config::AgentConfig;
 use crate::popup_runner::{AnnouncementQueue, PopupRunner, ProcessPopupRunner};
 use crate::session::detect_session;
+use crate::tray::{spawn_tray, TrayCommand, TrayHandle};
+use crate::updater;
 use futures_util::{SinkExt, StreamExt};
 use protocol::{AgentToServer, PopupInput, ServerToAgent};
 use rand::Rng;
@@ -39,6 +41,49 @@ pub async fn run_agent(config: AgentConfig) {
 
 /// Tahta ajanını özel bir `PopupRunner` ile çalıştırır (entegrasyon testleri için de uygundur).
 pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig, runner: Arc<R>) {
+    let (tray_cmd_tx, mut tray_cmd_rx) = mpsc::unbounded_channel::<TrayCommand>();
+    let tray = spawn_tray(
+        config.board_name.clone(),
+        env!("CARGO_PKG_VERSION").to_string(),
+        tray_cmd_tx,
+    );
+
+    // Arka plan güncelleme ve sistem tepsisi komut işçisi
+    let upd_cfg = config.clone();
+    let upd_tray = tray.clone();
+    tokio::spawn(async move {
+        let current_version = env!("CARGO_PKG_VERSION");
+        let mut periodic = tokio::time::interval(Duration::from_secs(600));
+        periodic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // İlk kontrolü 5 sn sonra yap (bağlantı oturduktan sonra)
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        run_update_check(&upd_cfg, current_version, &upd_tray, false).await;
+        periodic.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = periodic.tick() => {
+                    run_update_check(&upd_cfg, current_version, &upd_tray, false).await;
+                }
+                cmd = tray_cmd_rx.recv() => {
+                    match cmd {
+                        Some(TrayCommand::CheckUpdate) => {
+                            run_update_check(&upd_cfg, current_version, &upd_tray, true).await;
+                        }
+                        Some(TrayCommand::ApplyUpdate) => {
+                            run_apply_update(&upd_cfg, &upd_tray).await;
+                        }
+                        Some(TrayCommand::Quit) => {
+                            info!("Kullanıcı sistem tepsisinden çıkış seçti, ajan kapatılıyor.");
+                            std::process::exit(0);
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    });
+
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<AgentToServer>();
     let detector_cfg = config.clone();
     let queue = AnnouncementQueue::new(runner, move || detect_session(&detector_cfg), outgoing_tx);
@@ -46,7 +91,15 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
     let mut attempt: u32 = 0;
 
     loop {
-        match connect_and_run(&config, &queue, &mut outgoing_rx, &mut pending_outgoing).await {
+        match connect_and_run(
+            &config,
+            &queue,
+            &tray,
+            &mut outgoing_rx,
+            &mut pending_outgoing,
+        )
+        .await
+        {
             Ok(()) => {
                 info!("Sunucu bağlantısı kapandı, yeniden bağlanılacak.");
                 attempt = 0;
@@ -56,6 +109,8 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
             }
         }
 
+        tray.update(|s| s.connected = false);
+
         let delay = backoff_delay(attempt);
         info!(delay_ms = delay.as_millis() as u64, "Yeniden bağlantı bekleniyor");
         tokio::time::sleep(delay).await;
@@ -63,9 +118,90 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
     }
 }
 
+async fn run_update_check(
+    config: &AgentConfig,
+    current_version: &str,
+    tray: &TrayHandle,
+    user_initiated: bool,
+) {
+    match updater::check_for_update(&config.server_url, &config.token, current_version).await {
+        Ok(Some(info)) => {
+            info!(
+                latest = %info.latest_version,
+                "Sunucuda yeni istemci sürümü bulundu"
+            );
+            tray.update(|s| {
+                s.available_update = Some(info);
+                s.last_note = None;
+            });
+        }
+        Ok(None) => {
+            if user_initiated {
+                info!("İstemci zaten güncel (v{current_version})");
+            }
+            tray.update(|s| {
+                s.available_update = None;
+                if user_initiated {
+                    s.last_note = Some("Güncel".to_string());
+                }
+            });
+        }
+        Err(err) => {
+            debug!("Güncelleme kontrolü başarısız: {err}");
+            if user_initiated {
+                tray.update(|s| {
+                    s.last_note = Some("Kontrol başarısız".to_string());
+                });
+            }
+        }
+    }
+}
+
+async fn run_apply_update(config: &AgentConfig, tray: &TrayHandle) {
+    let Some(update_info) = tray.snapshot().available_update else {
+        return;
+    };
+
+    tray.update(|s| {
+        s.updating = true;
+        s.last_note = None;
+    });
+
+    match updater::download_and_verify_update(&config.server_url, &config.token, &update_info).await
+    {
+        Ok(path) => match updater::apply_downloaded_update(&path).await {
+            Ok(should_exit) => {
+                tray.update(|s| {
+                    s.updating = false;
+                    s.available_update = None;
+                    s.last_note = Some("Güncelleme uygulandı".to_string());
+                });
+                if should_exit {
+                    std::process::exit(0);
+                }
+            }
+            Err(err) => {
+                warn!("Güncelleme uygulanamadı: {err}");
+                tray.update(|s| {
+                    s.updating = false;
+                    s.last_note = Some("Kurulum hatası".to_string());
+                });
+            }
+        },
+        Err(err) => {
+            warn!("Güncelleme indirilemedi: {err}");
+            tray.update(|s| {
+                s.updating = false;
+                s.last_note = Some("İndirme hatası".to_string());
+            });
+        }
+    }
+}
+
 async fn connect_and_run(
     config: &AgentConfig,
     queue: &AnnouncementQueue,
+    tray: &TrayHandle,
     outgoing_rx: &mut mpsc::UnboundedReceiver<AgentToServer>,
     pending_outgoing: &mut Option<AgentToServer>,
 ) -> Result<(), String> {
@@ -103,6 +239,7 @@ async fn connect_and_run(
         agent_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     send_agent_message(&mut ws_tx, &register_msg).await?;
+    tray.update(|s| s.connected = true);
 
     // Önceki bağlantıda gönderilemeden kopan bir sonuç varsa ilk olarak onu ilet
     if let Some(msg) = pending_outgoing.take() {

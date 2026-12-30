@@ -10,6 +10,7 @@ RUN dpkg --add-architecture amd64 && apt-get update && apt-get install -y --no-i
     g++-x86-64-linux-gnu \
     binutils-x86-64-linux-gnu \
     libasound2-dev:amd64 \
+    libdbus-1-dev:amd64 \
     libx11-dev:amd64 \
     libxcb-render0-dev:amd64 \
     libxcb-shape0-dev:amd64 \

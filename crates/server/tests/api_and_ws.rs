@@ -37,6 +37,7 @@ impl TestServer {
             admin_user: "admin".to_string(),
             admin_password: "super-secret-password".to_string(),
             cookie_secure: false,
+            updates_dir: std::path::PathBuf::from("updates"),
         };
         let agent_token = config.agent_token.clone();
         let admin_user = config.admin_user.clone();
@@ -747,6 +748,7 @@ async fn test_send_to_agent_failure_marks_delivery_unreachable() {
         admin_user: "admin".to_string(),
         admin_password: "secret".to_string(),
         cookie_secure: false,
+        updates_dir: std::path::PathBuf::from("updates"),
     };
     let state = Arc::new(AppState::new(db, config));
 

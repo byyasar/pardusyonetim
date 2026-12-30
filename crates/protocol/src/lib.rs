@@ -261,6 +261,34 @@ pub struct PopupOutput {
     pub reply_text: Option<String>,
 }
 
+/// Sunucunun istemci ajanına döndürdüğü güncelleme kontrol yanıtı.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCheckResponse {
+    pub latest_version: String,
+    pub download_path: String,
+    pub file_name: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// Basit semver (`MAJOR.MINOR.PATCH`) karşılaştırması: `latest > current` ise `true`.
+pub fn semver_is_newer(current: &str, latest: &str) -> bool {
+    let parse = |s: &str| -> Option<(u64, u64, u64)> {
+        let s = s.trim().trim_start_matches('v');
+        let core = s.split('-').next()?;
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse(current), parse(latest)) {
+        (Some(cur), Some(lat)) => lat > cur,
+        _ => false,
+    }
+}
+
 /// Duyuru metnini baştaki/sondaki boşluklardan arındırır, boşluk ve karakter sınırını doğrular.
 pub fn validate_announcement_body(body: &str) -> Result<String, ProtocolError> {
     let trimmed = body.trim();
@@ -409,6 +437,16 @@ mod tests {
             let decoded: UiEvent = serde_json::from_str(&json).expect("deserialize UiEvent");
             assert_eq!(event, &decoded);
         }
+    }
+
+    #[test]
+    fn test_semver_is_newer() {
+        assert!(semver_is_newer("0.1.0", "0.1.1"));
+        assert!(semver_is_newer("0.1.0", "v0.2.0"));
+        assert!(semver_is_newer("0.9.9", "1.0.0"));
+        assert!(!semver_is_newer("0.1.0", "0.1.0"));
+        assert!(!semver_is_newer("0.2.0", "0.1.9"));
+        assert!(!semver_is_newer("0.1.0", "invalid"));
     }
 
     #[test]

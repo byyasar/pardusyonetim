@@ -1,6 +1,7 @@
 # Rust
 /target/
 /dist/
+/updates/
 Cargo.lock
 
 # SQLite
