@@ -78,6 +78,9 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
                             TrayCommand::ApplyUpdate => {
                                 run_apply_update(&upd_cfg, &upd_tray).await;
                             }
+                            TrayCommand::QuitWithPassword(pw) => {
+                                handle_verified_quit(&upd_cfg, &upd_tray, pw, false).await;
+                            }
                             TrayCommand::Quit => {}
                         }
                     }
@@ -91,8 +94,16 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
                             run_apply_update(&upd_cfg, &upd_tray).await;
                         }
                         Some(TrayCommand::Quit) => {
-                            info!("Kullanıcı sistem tepsisinden çıkış seçti, ajan kapatılıyor.");
-                            std::process::exit(0);
+                            if let Ok(Some(pw)) = tokio::task::spawn_blocking(
+                                crate::exit_auth::prompt_admin_password,
+                            )
+                            .await
+                            {
+                                handle_verified_quit(&upd_cfg, &upd_tray, pw, true).await;
+                            }
+                        }
+                        Some(TrayCommand::QuitWithPassword(pw)) => {
+                            handle_verified_quit(&upd_cfg, &upd_tray, pw, false).await;
                         }
                         None => break,
                     }
@@ -169,6 +180,57 @@ async fn run_update_check(
                 tray.update(|s| {
                     s.last_note = Some("Kontrol başarısız".to_string());
                 });
+            }
+        }
+    }
+}
+
+async fn handle_verified_quit(
+    config: &AgentConfig,
+    tray: &TrayHandle,
+    password: String,
+    show_dialog: bool,
+) {
+    match updater::verify_admin_password(&config.server_url, &config.token, &password).await {
+        Ok(true) => {
+            info!("Yönetici parolası doğrulandı, ajan kapatılıyor.");
+            tray.update(|s| {
+                s.connected = false;
+                s.last_note = Some("Yönetici kapattı".to_string());
+            });
+            #[cfg(target_os = "linux")]
+            {
+                // systemd servisi Restart=always olduğu için servisi temizce durdur
+                let _ = tokio::process::Command::new("systemctl")
+                    .args(["stop", "etap-mys-agent.service"])
+                    .status()
+                    .await;
+            }
+            std::process::exit(0);
+        }
+        Ok(false) => {
+            warn!("Ajan çıkış denemesi reddedildi: yönetici parolası hatalı.");
+            tray.update(|s| {
+                s.last_note = Some("Parola hatalı".to_string());
+            });
+            if show_dialog {
+                let _ = tokio::task::spawn_blocking(|| {
+                    crate::exit_auth::show_error_dialog("Yönetici parolası hatalı!");
+                })
+                .await;
+            }
+        }
+        Err(err) => {
+            warn!("Ajan çıkış parola doğrulaması başarısız: {err}");
+            tray.update(|s| {
+                s.last_note = Some("Doğrulama başarısız".to_string());
+            });
+            if show_dialog {
+                let msg = format!("Sunucu doğrulaması yapılamadı: {err}");
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::exit_auth::show_error_dialog(&msg);
+                })
+                .await;
             }
         }
     }

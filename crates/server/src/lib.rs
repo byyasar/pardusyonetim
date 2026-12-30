@@ -49,6 +49,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/agent/update/download/{platform}",
             get(updates::download_update),
         )
+        .route(
+            "/api/agent/verify-admin-password",
+            post(updates::verify_admin_password),
+        )
         .route("/ws/agent", get(ws::ws_agent_handler))
         .route("/ws/ui", get(ws::ws_ui_handler))
         .fallback(static_files::static_handler)

@@ -40,13 +40,18 @@ pub fn read_status_snapshot() -> Option<TraySnapshot> {
 /// `--tray-only` sürecinden root servisine tek seferlik komut dosyası bırakır.
 #[cfg(target_os = "linux")]
 pub fn send_ipc_command(cmd: TrayCommand) {
-    let name = match cmd {
-        TrayCommand::CheckUpdate => "check",
-        TrayCommand::ApplyUpdate => "apply",
+    use std::os::unix::fs::PermissionsExt;
+
+    let (prefix, content) = match cmd {
+        TrayCommand::CheckUpdate => ("check", "check".to_string()),
+        TrayCommand::ApplyUpdate => ("apply", "apply".to_string()),
+        TrayCommand::QuitWithPassword(pw) => ("quit", format!("quit\n{pw}")),
         TrayCommand::Quit => return,
     };
-    let path = Path::new(CMD_DIR).join(format!("{name}-{}", uuid::Uuid::new_v4().simple()));
-    let _ = std::fs::write(path, name);
+    let path = Path::new(CMD_DIR).join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+    if std::fs::write(&path, content).is_ok() {
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
 }
 
 /// Root servisi tarafından `/run/etap-mys/cmd/` içindeki bekleyen ilk komutu okuyup siler.
@@ -60,10 +65,13 @@ pub fn poll_ipc_command() -> Option<TrayCommand> {
         }
         let content = std::fs::read_to_string(&path).unwrap_or_default();
         let _ = std::fs::remove_file(&path);
-        match content.trim() {
-            "check" => return Some(TrayCommand::CheckUpdate),
-            "apply" => return Some(TrayCommand::ApplyUpdate),
-            _ => {}
+        let trimmed = content.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed == "check" {
+            return Some(TrayCommand::CheckUpdate);
+        } else if trimmed == "apply" {
+            return Some(TrayCommand::ApplyUpdate);
+        } else if let Some(pw) = trimmed.strip_prefix("quit\n") {
+            return Some(TrayCommand::QuitWithPassword(pw.to_string()));
         }
     }
     None

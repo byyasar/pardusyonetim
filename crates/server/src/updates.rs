@@ -164,6 +164,37 @@ pub async fn download_update(
         .into_response()
 }
 
+#[derive(Debug, Deserialize)]
+pub struct VerifyAdminPasswordRequest {
+    pub password: String,
+}
+
+/// `POST /api/agent/verify-admin-password`
+/// Tahta ajanından çıkış yapılmak istendiğinde yönetici parolasını sunucuda doğrular.
+pub async fn verify_admin_password(
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<VerifyAdminPasswordRequest>,
+) -> Response {
+    if !verify_agent_token(&headers, &state.config.agent_token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "valid": false, "error": "Geçersiz ajan belirteci." })),
+        )
+            .into_response();
+    }
+
+    if constant_time_eq(req.password.as_bytes(), state.config.admin_password.as_bytes()) {
+        (StatusCode::OK, Json(serde_json::json!({ "valid": true }))).into_response()
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "valid": false, "error": "Yönetici parolası hatalı." })),
+        )
+            .into_response()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

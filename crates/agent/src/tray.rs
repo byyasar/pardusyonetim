@@ -10,11 +10,12 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 /// Sistem tepsisi menüsünden ajana gönderilen kullanıcı komutları.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
     CheckUpdate,
     ApplyUpdate,
     Quit,
+    QuitWithPassword(String),
 }
 
 /// Sistem tepsisi ikonunun ve tooltip'inin anlık görünüm verisi.
@@ -204,7 +205,7 @@ mod win32_tray {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+        DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW,
         GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
         SetWindowLongPtrW, TrackPopupMenu, TranslateMessage, GWLP_USERDATA, HICON, ICONINFO,
         MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP,
@@ -413,7 +414,6 @@ mod win32_tray {
                         }
                         MENU_QUIT => {
                             let _ = ctx.cmd_tx.send(TrayCommand::Quit);
-                            DestroyWindow(hwnd);
                         }
                         _ => {}
                     }
@@ -674,10 +674,19 @@ pub async fn run_tray_only() {
             }
             cmd = cmd_rx.recv() => {
                 match cmd {
-                    Some(TrayCommand::Quit) | None => break,
+                    Some(TrayCommand::Quit) => {
+                        if let Ok(Some(password)) = tokio::task::spawn_blocking(
+                            crate::exit_auth::prompt_admin_password,
+                        )
+                        .await
+                        {
+                            crate::tray_ipc::send_ipc_command(TrayCommand::QuitWithPassword(password));
+                        }
+                    }
                     Some(other) => {
                         crate::tray_ipc::send_ipc_command(other);
                     }
+                    None => break,
                 }
             }
         }

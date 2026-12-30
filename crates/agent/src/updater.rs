@@ -263,6 +263,38 @@ async fn apply_linux_deb_update(deb_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Ajan çıkış işlemi için girilen yönetici parolasını merkezi sunucuda doğrular.
+pub async fn verify_admin_password(
+    server_ws_url: &str,
+    token: &str,
+    password: &str,
+) -> Result<bool, String> {
+    let base = ws_url_to_http_base(server_ws_url)
+        .ok_or_else(|| "Sunucu HTTP adresi çözülemedi".to_string())?;
+    let url = format!("{base}/api/agent/verify-admin-password");
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("HTTP istemcisi oluşturulamadı: {e}"))?;
+
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "password": password }))
+        .send()
+        .await
+        .map_err(|e| format!("Sunucuya ulaşılamadı: {e}"))?;
+
+    if resp.status().is_success() {
+        Ok(true)
+    } else if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        Ok(false)
+    } else {
+        Err(format!("Sunucu doğrulama hatası (HTTP {})", resp.status()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

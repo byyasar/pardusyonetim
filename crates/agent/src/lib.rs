@@ -1,6 +1,7 @@
 //! ETAP MYS tahta ajanı kütüphane modülleri.
 
 pub mod config;
+pub mod exit_auth;
 pub mod popup_runner;
 pub mod session;
 pub mod tray;
