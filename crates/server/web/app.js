@@ -71,6 +71,7 @@
     screensGroupFilter: "__all__",
     screensOnlineOnly: true,
     screensIntervalSecs: 10,
+    screensRunning: false,
     screensTimer: null,
     screenshots: new Map(),
     lightboxBoardId: null,
@@ -110,6 +111,7 @@
     screensOnlineOnly: document.getElementById("screens-online-only"),
     screensIntervalSelect: document.getElementById("screens-interval-select"),
     screensSizeSelect: document.getElementById("screens-size-select"),
+    screensToggleBtn: document.getElementById("screens-toggle-btn"),
     screensRefreshBtn: document.getElementById("screens-refresh-btn"),
     screensGrid: document.getElementById("screens-grid"),
 
@@ -2420,10 +2422,9 @@
 
     if (isScreens) {
       renderScreensGrid();
-      requestVisibleScreenshots(false);
-      restartScreensTimer();
+      updateScreensToggleUi();
     } else {
-      stopScreensTimer();
+      stopScreensPreview();
     }
   }
 
@@ -2435,6 +2436,19 @@
     return list;
   }
 
+  function updateScreensToggleUi() {
+    if (!dom.screensToggleBtn) return;
+    if (state.screensRunning) {
+      dom.screensToggleBtn.textContent = "⏹️ Önizlemeyi Durdur";
+      dom.screensToggleBtn.classList.remove("btn-primary");
+      dom.screensToggleBtn.classList.add("btn-danger");
+    } else {
+      dom.screensToggleBtn.textContent = "▶️ Önizlemeyi Başlat";
+      dom.screensToggleBtn.classList.remove("btn-danger");
+      dom.screensToggleBtn.classList.add("btn-primary");
+    }
+  }
+
   function stopScreensTimer() {
     if (state.screensTimer) {
       window.clearInterval(state.screensTimer);
@@ -2442,14 +2456,27 @@
     }
   }
 
+  function startScreensPreview() {
+    state.screensRunning = true;
+    updateScreensToggleUi();
+    requestVisibleScreenshots(true);
+    restartScreensTimer();
+  }
+
+  function stopScreensPreview() {
+    state.screensRunning = false;
+    stopScreensTimer();
+    updateScreensToggleUi();
+  }
+
   function restartScreensTimer() {
     stopScreensTimer();
-    if (state.activeMainTab !== "screens") return;
+    if (!state.screensRunning || state.activeMainTab !== "screens") return;
     const secs = state.screensIntervalSecs;
     if (!secs || secs <= 0) return;
 
     state.screensTimer = window.setInterval(() => {
-      if (state.activeMainTab === "screens" && !document.hidden) {
+      if (state.screensRunning && state.activeMainTab === "screens" && !document.hidden) {
         requestVisibleScreenshots(false);
       }
     }, secs * 1000);
@@ -2799,7 +2826,7 @@
     });
 
     dom.logoutBtn.addEventListener("click", async () => {
-      stopScreensTimer();
+      stopScreensPreview();
       await stopVoiceBroadcast();
       disconnectWs();
       try {
@@ -2864,15 +2891,19 @@
     dom.screensGroupFilter.addEventListener("change", () => {
       state.screensGroupFilter = dom.screensGroupFilter.value;
       renderScreensGrid();
-      requestVisibleScreenshots(false);
+      if (state.screensRunning) {
+        requestVisibleScreenshots(false);
+      }
     });
     dom.screensOnlineOnly.addEventListener("change", () => {
       state.screensOnlineOnly = dom.screensOnlineOnly.checked;
       renderScreensGrid();
     });
     dom.screensIntervalSelect.addEventListener("change", () => {
-      state.screensIntervalSecs = Number(dom.screensIntervalSelect.value) || 0;
-      restartScreensTimer();
+      state.screensIntervalSecs = Number(dom.screensIntervalSelect.value) || 10;
+      if (state.screensRunning) {
+        restartScreensTimer();
+      }
     });
     dom.screensSizeSelect.addEventListener("change", () => {
       const sz = dom.screensSizeSelect.value;
@@ -2882,6 +2913,13 @@
         "screens-size-lg"
       );
       dom.screensGrid.classList.add(`screens-size-${sz}`);
+    });
+    dom.screensToggleBtn.addEventListener("click", () => {
+      if (state.screensRunning) {
+        stopScreensPreview();
+      } else {
+        startScreensPreview();
+      }
     });
     dom.screensRefreshBtn.addEventListener("click", () => {
       requestVisibleScreenshots(true);
@@ -2894,7 +2932,7 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         stopScreensTimer();
-      } else if (state.activeMainTab === "screens") {
+      } else if (state.screensRunning && state.activeMainTab === "screens") {
         requestVisibleScreenshots(false);
         restartScreensTimer();
       }
