@@ -653,6 +653,10 @@
       }
 
       function applyState(data) {
+        if (!isPreview && data && data.should_close === true) {
+          window.close();
+          return;
+        }
         currentState = data;
         if (typeof data.server_now_ms === "number" && data.server_now_ms > 0) {
           clockOffsetMs = data.server_now_ms - Date.now();
@@ -782,7 +786,7 @@
       });
 
       fetchState();
-      setInterval(fetchState, 5000);
+      setInterval(fetchState, 2000);
       setInterval(updateClockAndCountdown, 500);
     })();
   </script>

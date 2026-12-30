@@ -170,6 +170,7 @@ struct SharedBreakState {
 pub struct BreakBoardManager {
     shared: Arc<RwLock<SharedBreakState>>,
     kiosk_child: Arc<Mutex<Option<Child>>>,
+    launched_slot_key: Option<String>,
     local_port: u16,
     last_error: Option<String>,
 }
@@ -210,12 +211,16 @@ impl BreakBoardManager {
         Self {
             shared,
             kiosk_child,
+            launched_slot_key: None,
             local_port,
             last_error: None,
         }
     }
 
     pub fn is_active(&self) -> bool {
+        if self.launched_slot_key.is_some() {
+            return true;
+        }
         if let Ok(mut guard) = self.kiosk_child.lock() {
             if let Some(ref mut child) = *guard {
                 match child.try_wait() {
@@ -290,8 +295,11 @@ impl BreakBoardManager {
         match window {
             Some(win) if can_show && self.local_port > 0 => {
                 if dismissed_key.as_deref() == Some(win.slot_key.as_str()) {
-                    self.stop_kiosk();
-                } else if !self.is_active() {
+                    if self.launched_slot_key.is_some() || was_active {
+                        self.stop_kiosk();
+                        self.launched_slot_key = None;
+                    }
+                } else if self.launched_slot_key.as_deref() != Some(win.slot_key.as_str()) {
                     let url = format!("http://127.0.0.1:{}/", self.local_port);
                     match spawn_kiosk_browser(&url, session) {
                         Ok(child) => {
@@ -299,6 +307,7 @@ impl BreakBoardManager {
                             if let Ok(mut g) = self.kiosk_child.lock() {
                                 *g = Some(child);
                             }
+                            self.launched_slot_key = Some(win.slot_key.clone());
                             self.last_error = None;
                         }
                         Err(err) => {
@@ -309,9 +318,10 @@ impl BreakBoardManager {
                 }
             }
             _ => {
-                if was_active {
-                    info!("Teneffüs süresi sona erdi veya ekran kilitlendi, pano kapatılıyor");
+                if self.launched_slot_key.is_some() || was_active {
+                    info!("Teneffüs süresi sona erdi veya sunucudan durduruldu, pano kapatılıyor");
                     self.stop_kiosk();
+                    self.launched_slot_key = None;
                 }
             }
         }
@@ -319,14 +329,14 @@ impl BreakBoardManager {
         self.is_active() != was_active
     }
 
-    /// Açık kiosk penceresini temizce sonlandırır.
+    /// Açık kiosk penceresini ve tüm alt süreç ağacını temizce sonlandırır.
     pub fn stop_kiosk(&self) {
         if let Ok(mut guard) = self.kiosk_child.lock() {
             if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_kiosk_child(&mut child);
             }
         }
+        cleanup_platform_kiosk_processes();
     }
 }
 
@@ -561,10 +571,10 @@ async fn handle_local_http_conn(
                         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                         if let Ok(mut g) = kiosk_child.lock() {
                             if let Some(mut child) = g.take() {
-                                let _ = child.kill();
-                                let _ = child.wait();
+                                kill_kiosk_child(&mut child);
                             }
                         }
+                        cleanup_platform_kiosk_processes();
                     });
                 }
                 Ok(false) => {
@@ -707,14 +717,18 @@ fn build_local_player_state_json(shared: &Arc<RwLock<SharedBreakState>>) -> Stri
         .map(|t| t.text.clone())
         .collect();
 
-    let (break_label, ends_at_ms) = match &guard.active_window {
-        Some(w) => (w.label.clone(), w.ends_at_ms),
-        None => ("Teneffüs Saati".to_string(), 0),
+    let (break_label, ends_at_ms, should_close) = match &guard.active_window {
+        Some(w) => {
+            let dismissed = guard.dismissed_slot_key.as_deref() == Some(w.slot_key.as_str());
+            (w.label.clone(), w.ends_at_ms, dismissed)
+        }
+        None => ("Teneffüs Saati".to_string(), 0, true),
     };
 
     json!({
         "server_now_ms": now_ms,
         "ends_at_ms": ends_at_ms,
+        "should_close": should_close,
         "break_label": break_label,
         "school_name": cfg.settings.school_name,
         "theme": cfg.settings.theme,
@@ -1002,6 +1016,51 @@ fn spawn_kiosk_browser(url: &str, _session: &SessionInfo) -> Result<Child, Strin
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn spawn_kiosk_browser(_url: &str, _session: &SessionInfo) -> Result<Child, String> {
     Err("Bu platformda kiosk tarayıcı desteklenmiyor.".to_string())
+}
+
+fn kill_kiosk_child(child: &mut Child) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// İzole kiosk profil klasörüyle çalışan tarayıcı süreçlerini temizler
+/// (öğretmenin kendi tarayıcı pencerelerine dokunmaz).
+fn cleanup_platform_kiosk_processes() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*etap-mys-kiosk-profile*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+        let _ = Command::new("pkill")
+            .args(["-f", "/tmp/etap-mys-kiosk-"])
+            .status();
+    }
 }
 
 #[cfg(test)]

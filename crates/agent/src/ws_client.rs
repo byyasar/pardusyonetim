@@ -66,7 +66,7 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
     let upd_reconnect = Arc::clone(&reconnect_notify);
     tokio::spawn(async move {
         let current_version = env!("CARGO_PKG_VERSION");
-        let mut periodic = tokio::time::interval(Duration::from_secs(600));
+        let mut periodic = tokio::time::interval(Duration::from_secs(120));
         periodic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut ipc_poll = tokio::time::interval(Duration::from_secs(1));
         ipc_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -323,12 +323,13 @@ async fn run_update_check(
         Ok(Some(info)) => {
             info!(
                 latest = %info.latest_version,
-                "Sunucuda yeni istemci sürümü bulundu"
+                "Sunucuda yeni istemci sürümü bulundu, otomatik güncelleme başlatılıyor"
             );
             tray.update(|s| {
                 s.available_update = Some(info);
-                s.last_note = None;
+                s.last_note = Some("Otomatik güncelleniyor...".to_string());
             });
+            run_apply_update(server_url, token, tray).await;
         }
         Ok(None) => {
             if user_initiated {
