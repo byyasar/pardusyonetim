@@ -654,21 +654,60 @@ mod linux_tray {
 /// Root `systemd` servisinin yazdığı `/run/etap-mys/status.json` dosyasını izler.
 #[cfg(target_os = "linux")]
 pub async fn run_tray_only() {
+    use std::os::unix::process::CommandExt;
+
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TrayCommand>();
+    let my_version = env!("CARGO_PKG_VERSION");
     let initial = crate::tray_ipc::read_status_snapshot().unwrap_or_else(|| {
-        TraySnapshot::new(
-            "ETAP Tahta".to_string(),
-            env!("CARGO_PKG_VERSION").to_string(),
-        )
+        TraySnapshot::new("ETAP Tahta".to_string(), my_version.to_string())
     });
+    let mut last_seen_note = initial.last_note.clone();
     let tray = spawn_tray(initial.board_name.clone(), initial.current_version.clone(), cmd_tx);
     tray.update_local(|s| *s = initial);
 
+    let mut waiting_quit_result = false;
     let mut poll = tokio::time::interval(std::time::Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = poll.tick() => {
                 if let Some(snap) = crate::tray_ipc::read_status_snapshot() {
+                    // Arka plandaki root servisi yeni sürüme güncellendiyse tepsi ikonunu da yeni ikiliyle yenile
+                    if !snap.current_version.is_empty() && snap.current_version != my_version {
+                        let exe = std::path::Path::new("/usr/bin/etap-mys-agent");
+                        let bin = if exe.exists() {
+                            exe.to_path_buf()
+                        } else {
+                            std::env::current_exe().unwrap_or_else(|_| exe.to_path_buf())
+                        };
+                        let _ = std::process::Command::new(bin).arg("--tray-only").exec();
+                    }
+
+                    if snap.last_note != last_seen_note {
+                        last_seen_note = snap.last_note.clone();
+                        match snap.last_note.as_deref() {
+                            Some("Yönetici kapattı") => {
+                                break;
+                            }
+                            Some("Parola hatalı") if waiting_quit_result => {
+                                waiting_quit_result = false;
+                                let _ = tokio::task::spawn_blocking(|| {
+                                    crate::exit_auth::show_error_dialog("Yönetici parolası hatalı!");
+                                })
+                                .await;
+                            }
+                            Some("Doğrulama başarısız") if waiting_quit_result => {
+                                waiting_quit_result = false;
+                                let _ = tokio::task::spawn_blocking(|| {
+                                    crate::exit_auth::show_error_dialog(
+                                        "Sunucu doğrulaması yapılamadı!",
+                                    );
+                                })
+                                .await;
+                            }
+                            _ => {}
+                        }
+                    }
+
                     tray.update_local(|s| *s = snap);
                 }
             }
@@ -680,6 +719,7 @@ pub async fn run_tray_only() {
                         )
                         .await
                         {
+                            waiting_quit_result = true;
                             crate::tray_ipc::send_ipc_command(TrayCommand::QuitWithPassword(password));
                         }
                     }

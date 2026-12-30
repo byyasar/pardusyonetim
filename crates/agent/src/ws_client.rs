@@ -191,6 +191,9 @@ async fn handle_verified_quit(
     password: String,
     show_dialog: bool,
 ) {
+    tray.update(|s| {
+        s.last_note = Some("Doğrulanıyor...".to_string());
+    });
     match updater::verify_admin_password(&config.server_url, &config.token, &password).await {
         Ok(true) => {
             info!("Yönetici parolası doğrulandı, ajan kapatılıyor.");
