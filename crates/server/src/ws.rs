@@ -184,6 +184,7 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                             },
                                         )
                                         .await;
+                                        state.sync_signage_to_board(&board_id).await;
                                         state.broadcast_ui(UiEvent::BoardUpdated(board));
                                     }
                                     Err(err) => {
@@ -287,6 +288,35 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                             updated_at: Utc::now().to_rfc3339(),
                                         },
                                     ));
+                                }
+                            }
+                            Ok(AgentToServer::SignageStatus {
+                                lockscreen_active_id,
+                                lockscreen_error,
+                                break_board_active,
+                                break_board_error,
+                                last_sync_at,
+                            }) => {
+                                if let Some(ref board_id) = registered_board_id {
+                                    let board_name = state
+                                        .db
+                                        .get_board(board_id)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .map(|b| b.name)
+                                        .unwrap_or_else(|| board_id.clone());
+                                    let status = protocol::SignageBoardStatus {
+                                        board_id: board_id.clone(),
+                                        board_name,
+                                        lockscreen_active_id,
+                                        lockscreen_error,
+                                        break_board_active,
+                                        break_board_error,
+                                        last_sync_at,
+                                    };
+                                    state.update_signage_status(status.clone()).await;
+                                    state.broadcast_ui(UiEvent::SignageBoardStatusUpdated(status));
                                 }
                             }
                             Err(err) => {

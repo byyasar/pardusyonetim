@@ -82,6 +82,16 @@
           >
             🖥️ Ekran Önizleme
           </button>
+          <button
+            id="nav-tab-signage"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            class="main-nav-tab"
+            data-main-tab="signage"
+          >
+            🖼️ Pano &amp; Teneffüs
+          </button>
         </nav>
       </div>
 
@@ -573,6 +583,312 @@
 
       <section id="screens-grid" class="screens-grid screens-size-md" aria-live="polite"></section>
     </main>
+
+    <!-- Duyuru Panosu (Kilit Ekranı) ve Teneffüs Panosu Sekmesi -->
+    <main id="signage-view" class="signage-workspace hidden" aria-label="Duyuru Panosu ve Teneffüs Panosu">
+      <!-- Üst Hızlı Kontrol Çubuğu -->
+      <section class="panel signage-topbar-panel">
+        <div class="signage-topbar">
+          <div>
+            <h2>Duyuru Panosu &amp; Teneffüs Panosu</h2>
+            <p class="muted-text">Kilit ekranı tarih aralıklı duyurular ve tam ekran teneffüs yayını</p>
+          </div>
+          <div class="signage-topbar-actions">
+            <div class="manual-break-box">
+              <input id="manual-break-mins" type="number" min="1" max="240" value="10" class="timeout-input" title="Süre (dakika)">
+              <span class="muted-text">dk</span>
+              <select id="manual-break-target" class="select-input select-sm" title="Hedef kapsamı">
+                <option value="all">Tüm Tahtalar</option>
+              </select>
+              <button id="manual-break-start-btn" type="button" class="btn btn-primary btn-sm">
+                ▶️ Panoyu Şimdi Başlat
+              </button>
+              <button id="manual-break-stop-btn" type="button" class="btn btn-danger btn-sm hidden">
+                ⏹️ Panoyu Durdur
+              </button>
+            </div>
+            <a href="/signage-player.html?preview=1" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">
+              👁️ Canlı Önizleme
+            </a>
+            <button id="signage-settings-btn" type="button" class="btn btn-secondary btn-sm">
+              ⚙️ Pano Ayarları
+            </button>
+          </div>
+        </div>
+        <div id="manual-break-status" class="signage-live-banner hidden"></div>
+      </section>
+
+      <!-- Alt Sekmeler -->
+      <div class="compose-tabs signage-subtabs" role="tablist">
+        <button type="button" role="tab" class="compose-tab active" data-signage-tab="lockscreen" aria-selected="true">
+          🔒 Kilit Ekranı Panosu
+        </button>
+        <button type="button" role="tab" class="compose-tab" data-signage-tab="breaks" aria-selected="false">
+          ⏱️ Teneffüs Panosu &amp; Çizelge
+        </button>
+        <button type="button" role="tab" class="compose-tab" data-signage-tab="tickers" aria-selected="false">
+          📜 Kayan Duyuru Bandı
+        </button>
+      </div>
+
+      <!-- Alt Sekme 1: Kilit Ekranı Duyuru Panosu -->
+      <section id="signage-pane-lockscreen" class="signage-pane">
+        <div class="signage-two-col">
+          <div class="panel">
+            <h3>Yeni Kilit Ekranı Duyuru Görseli</h3>
+            <p class="muted-text">Belirlenen tarih aralığında tahtaların kilit ekranına otomatik uygulanır, süre dolunca eski haline döner.</p>
+            <form id="lockscreen-upload-form" class="signage-form" novalidate>
+              <div class="field">
+                <label for="ls-title">Başlık</label>
+                <input id="ls-title" type="text" maxlength="100" placeholder="Örn: 1. Dönem Sınav Takvimi" required>
+              </div>
+              <div class="field">
+                <label for="ls-file">Duyuru Görseli (JPG, PNG, WebP)</label>
+                <input id="ls-file" type="file" accept="image/jpeg,image/png,image/webp" required>
+              </div>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="ls-starts-at">Başlangıç Tarihi (Opsiyonel)</label>
+                  <input id="ls-starts-at" type="datetime-local">
+                </div>
+                <div class="field">
+                  <label for="ls-ends-at">Bitiş Tarihi (Opsiyonel)</label>
+                  <input id="ls-ends-at" type="datetime-local">
+                </div>
+              </div>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="ls-priority">Öncelik</label>
+                  <input id="ls-priority" type="number" value="0" min="-100" max="100">
+                </div>
+                <div class="field">
+                  <label for="ls-target">Hedef</label>
+                  <select id="ls-target" class="select-input">
+                    <option value="all">Tüm Tahtalar</option>
+                  </select>
+                </div>
+              </div>
+              <button id="ls-upload-btn" type="submit" class="btn btn-primary">
+                ⬆️ Görseli Yükle ve Yayınla
+              </button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Kilit Ekranı Görselleri</h3>
+              <span id="ls-count-badge" class="pill pill-info">0 görsel</span>
+            </div>
+            <div id="lockscreen-posters-list" class="signage-cards-grid"></div>
+            <div class="signage-status-section">
+              <h4>Cihaz Senkronizasyon Durumu</h4>
+              <div id="signage-board-statuses" class="signage-board-status-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Alt Sekme 2: Teneffüs Panosu & Çizelge -->
+      <section id="signage-pane-breaks" class="signage-pane hidden">
+        <div class="signage-two-col">
+          <!-- Sol: Zil / Teneffüs Saatleri -->
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3>Zil / Teneffüs Saatleri</h3>
+                <p class="muted-text">Bitiş saati aynı zamanda "Derse Kalan Süre" geri sayım hedefidir.</p>
+              </div>
+              <button id="seed-schedules-btn" type="button" class="btn btn-secondary btn-sm">
+                📋 Örnek Program Ekle
+              </button>
+            </div>
+            <form id="schedule-create-form" class="signage-form" novalidate>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="sch-label">Teneffüs Adı</label>
+                  <input id="sch-label" type="text" maxlength="60" placeholder="Örn: 1. Teneffüs" required>
+                </div>
+                <div class="field">
+                  <label for="sch-target">Hedef</label>
+                  <select id="sch-target" class="select-input">
+                    <option value="all">Tüm Tahtalar</option>
+                  </select>
+                </div>
+              </div>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="sch-start">Başlangıç (HH:MM)</label>
+                  <input id="sch-start" type="time" value="09:10" required>
+                </div>
+                <div class="field">
+                  <label for="sch-end">Bitiş / Ders Başı (HH:MM)</label>
+                  <input id="sch-end" type="time" value="09:20" required>
+                </div>
+              </div>
+              <div class="field">
+                <label>Geçerli Günler</label>
+                <div id="sch-days-group" class="days-check-row">
+                  <label class="day-chip"><input type="checkbox" value="1" checked><span>Pzt</span></label>
+                  <label class="day-chip"><input type="checkbox" value="2" checked><span>Sal</span></label>
+                  <label class="day-chip"><input type="checkbox" value="4" checked><span>Çar</span></label>
+                  <label class="day-chip"><input type="checkbox" value="8" checked><span>Per</span></label>
+                  <label class="day-chip"><input type="checkbox" value="16" checked><span>Cum</span></label>
+                  <label class="day-chip"><input type="checkbox" value="32"><span>Cmt</span></label>
+                  <label class="day-chip"><input type="checkbox" value="64"><span>Paz</span></label>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">+ Zaman Dilimi Ekle</button>
+            </form>
+
+            <div id="schedules-list" class="schedules-list"></div>
+          </div>
+
+          <!-- Sağ: Pano Medya Oynatma Listesi -->
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3>Pano Medya Listesi</h3>
+                <p class="muted-text">Resim, Video (MP4/WebM) ve Sunum (PDF, PPTX, ODP)</p>
+              </div>
+              <div id="signage-caps-badges" class="caps-badges"></div>
+            </div>
+            <form id="media-upload-form" class="signage-form" novalidate>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="bm-title">Başlık</label>
+                  <input id="bm-title" type="text" maxlength="100" placeholder="Örn: Haftanın Duyuru Sunumu" required>
+                </div>
+                <div class="field">
+                  <label for="bm-duration">Slayt / Resim Süresi (sn)</label>
+                  <input id="bm-duration" type="number" min="3" max="600" value="10">
+                </div>
+              </div>
+              <div class="field">
+                <label for="bm-file">Dosya Seç (JPG, PNG, WebP, GIF, MP4, WebM, PDF, PPTX, ODP)</label>
+                <input id="bm-file" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.webm,.mov,.pdf,.pptx,.odp" required>
+              </div>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="bm-starts-at">Başlangıç (Opsiyonel)</label>
+                  <input id="bm-starts-at" type="datetime-local">
+                </div>
+                <div class="field">
+                  <label for="bm-ends-at">Bitiş (Opsiyonel)</label>
+                  <input id="bm-ends-at" type="datetime-local">
+                </div>
+              </div>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="bm-target">Hedef</label>
+                  <select id="bm-target" class="select-input">
+                    <option value="all">Tüm Tahtalar</option>
+                  </select>
+                </div>
+                <div class="field signage-btn-align">
+                  <button id="bm-upload-btn" type="submit" class="btn btn-primary">
+                    ⬆️ Medyayı Yükle
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <div id="break-media-list" class="signage-cards-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Alt Sekme 3: Kayan Duyuru Bandı -->
+      <section id="signage-pane-tickers" class="signage-pane hidden">
+        <div class="signage-two-col">
+          <div class="panel">
+            <h3>Yeni Kayan Duyuru Ekle</h3>
+            <p class="muted-text">Teneffüs panosunun alt şeridinde kesintisiz kayar (en fazla 300 karakter).</p>
+            <form id="ticker-create-form" class="signage-form" novalidate>
+              <div class="field">
+                <label for="tk-text">Duyuru Metni</label>
+                <textarea id="tk-text" rows="3" maxlength="300" placeholder="Örn: Cuma günü saat 15:00'te İstiklal Marşı töreni bahçede yapılacaktır." required></textarea>
+              </div>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="tk-starts-at">Başlangıç (Opsiyonel)</label>
+                  <input id="tk-starts-at" type="datetime-local">
+                </div>
+                <div class="field">
+                  <label for="tk-ends-at">Bitiş (Opsiyonel)</label>
+                  <input id="tk-ends-at" type="datetime-local">
+                </div>
+              </div>
+              <div class="signage-form-row">
+                <div class="field">
+                  <label for="tk-priority">Öncelik</label>
+                  <input id="tk-priority" type="number" value="0" min="-100" max="100">
+                </div>
+                <div class="field">
+                  <label for="tk-target">Hedef</label>
+                  <select id="tk-target" class="select-input">
+                    <option value="all">Tüm Tahtalar</option>
+                  </select>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary">+ Kayan Duyuru Ekle</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Kayan Duyuru Listesi</h3>
+              <span id="tk-count-badge" class="pill pill-info">0 duyuru</span>
+            </div>
+            <div id="tickers-list" class="tickers-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Pano Ayarları -->
+  <div id="signage-settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="signage-settings-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 id="signage-settings-title">Pano &amp; Teneffüs Ayarları</h3>
+        <button type="button" class="btn-icon" data-close-modal="signage-settings-modal" aria-label="Kapat">✕</button>
+      </div>
+      <form id="signage-settings-form" class="modal-body signage-form" novalidate>
+        <div class="field">
+          <label for="set-school-name">Okul / Kurum Adı (Üst Şeritte Görünür)</label>
+          <input id="set-school-name" type="text" maxlength="100" placeholder="Örn: Atatürk Anadolu Lisesi">
+        </div>
+        <div class="signage-form-row">
+          <div class="field">
+            <label for="set-theme">Pano Teması</label>
+            <select id="set-theme" class="select-input">
+              <option value="dark">Koyu Tema (Önerilen)</option>
+              <option value="light">Aydınlık Tema</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="set-ticker-speed">Kayan Yazı Hızı</label>
+            <select id="set-ticker-speed" class="select-input">
+              <option value="slow">Yavaş</option>
+              <option value="normal">Normal</option>
+              <option value="fast">Hızlı</option>
+            </select>
+          </div>
+        </div>
+        <div class="settings-checks-grid">
+          <label class="checkbox-card"><input id="set-lockscreen-enabled" type="checkbox"><span>Kilit Ekranı Panosu Aktif</span></label>
+          <label class="checkbox-card"><input id="set-break-enabled" type="checkbox"><span>Teneffüs Panosu Aktif</span></label>
+          <label class="checkbox-card"><input id="set-show-clock" type="checkbox"><span>Dijital Saat Göster</span></label>
+          <label class="checkbox-card"><input id="set-show-countdown" type="checkbox"><span>Derse Geri Sayım Göster</span></label>
+          <label class="checkbox-card"><input id="set-video-muted" type="checkbox"><span>Videoları Sessiz Oynat</span></label>
+          <label class="checkbox-card"><input id="set-allow-dismiss" type="checkbox"><span>Öğretmen Kapatabilsin</span></label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="signage-settings-modal">İptal</button>
+          <button type="submit" class="btn btn-primary">Ayarları Kaydet</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- Modal: Sınıf Adı Düzenle -->

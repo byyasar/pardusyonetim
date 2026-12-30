@@ -1,13 +1,16 @@
 //! Merkezi sunucu WebSocket istemcisi, üstel geri çekilme ve heartbeat yönetimi.
 
+use crate::break_board::BreakBoardManager;
 use crate::config::AgentConfig;
+use crate::lockscreen::LockscreenManager;
 use crate::popup_runner::{AnnouncementQueue, PopupRunner, ProcessPopupRunner};
 use crate::session::detect_session;
 use crate::tray::{spawn_tray, TrayCommand, TrayHandle};
 use crate::updater;
 use crate::voice_player::VoicePlayer;
+use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
-use protocol::{AgentToServer, PopupInput, ServerToAgent};
+use protocol::{AgentToServer, BoardSignageConfig, PopupInput, ServerToAgent};
 use rand::Rng;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -173,6 +176,89 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
     });
 
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<AgentToServer>();
+    let (signage_tx, mut signage_rx) = mpsc::unbounded_channel::<BoardSignageConfig>();
+
+    // Arka plan Duyuru Panosu (Kilit Ekranı) + Teneffüs Panosu yöneticisi
+    {
+        let sig_cfg = config.clone();
+        let sig_url = Arc::clone(&live_server_url);
+        let sig_out = outgoing_tx.clone();
+        tokio::spawn(async move {
+            let mut lockscreen = LockscreenManager::new();
+            let mut break_board = BreakBoardManager::start().await;
+            let mut latest_config: Option<BoardSignageConfig> = None;
+            let mut clock_offset_ms: i64 = 0;
+
+            let mut break_tick = tokio::time::interval(Duration::from_secs(1));
+            break_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut lock_tick = tokio::time::interval(Duration::from_secs(30));
+            lock_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+            let send_status = |ls: &LockscreenManager, bb: &BreakBoardManager| {
+                let _ = sig_out.send(AgentToServer::SignageStatus {
+                    lockscreen_active_id: ls.active_poster_id(),
+                    lockscreen_error: ls.last_error(),
+                    break_board_active: bb.is_active(),
+                    break_board_error: bb.last_error(),
+                    last_sync_at: Utc::now().to_rfc3339(),
+                });
+            };
+
+            loop {
+                tokio::select! {
+                    Some(cfg) = signage_rx.recv() => {
+                        clock_offset_ms = DateTime::parse_from_rfc3339(&cfg.server_time_utc)
+                            .map(|srv| srv.with_timezone(&Utc).timestamp_millis() - Utc::now().timestamp_millis())
+                            .unwrap_or(0);
+                        let cur_url = sig_url
+                            .read()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|_| sig_cfg.server_url.clone());
+                        break_board.update_config(cfg.clone(), cur_url.clone(), sig_cfg.token.clone());
+                        let session = detect_session(&sig_cfg);
+                        let now_utc = DateTime::from_timestamp_millis(
+                            Utc::now().timestamp_millis() + clock_offset_ms,
+                        )
+                        .unwrap_or_else(Utc::now);
+                        let _ = lockscreen
+                            .reconcile(&cfg, &cur_url, &sig_cfg.token, now_utc, &session)
+                            .await;
+                        let _ = break_board.tick(&session);
+                        latest_config = Some(cfg);
+                        send_status(&lockscreen, &break_board);
+                    }
+                    _ = break_tick.tick() => {
+                        if latest_config.is_some() {
+                            let session = detect_session(&sig_cfg);
+                            if break_board.tick(&session) {
+                                send_status(&lockscreen, &break_board);
+                            }
+                        }
+                    }
+                    _ = lock_tick.tick() => {
+                        if let Some(ref cfg) = latest_config {
+                            let cur_url = sig_url
+                                .read()
+                                .map(|g| g.clone())
+                                .unwrap_or_else(|_| sig_cfg.server_url.clone());
+                            let session = detect_session(&sig_cfg);
+                            let now_utc = DateTime::from_timestamp_millis(
+                                Utc::now().timestamp_millis() + clock_offset_ms,
+                            )
+                            .unwrap_or_else(Utc::now);
+                            if lockscreen
+                                .reconcile(cfg, &cur_url, &sig_cfg.token, now_utc, &session)
+                                .await
+                            {
+                                send_status(&lockscreen, &break_board);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     let detector_cfg = config.clone();
     let queue = AnnouncementQueue::new(
         runner,
@@ -197,6 +283,7 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
             &mut outgoing_rx,
             &mut pending_outgoing,
             &reconnect_notify,
+            &signage_tx,
         )
         .await
         {
@@ -466,6 +553,7 @@ async fn connect_and_run(
     outgoing_rx: &mut mpsc::UnboundedReceiver<AgentToServer>,
     pending_outgoing: &mut Option<AgentToServer>,
     reconnect_notify: &Notify,
+    signage_tx: &mpsc::UnboundedSender<BoardSignageConfig>,
 ) -> Result<(), String> {
     let mut request = config
         .server_url
@@ -651,6 +739,16 @@ async fn connect_and_run(
                                     )
                                     .await;
                                 });
+                            }
+                            Ok(ServerToAgent::SignageSync(cfg)) => {
+                                info!(
+                                    posters = cfg.lockscreen_posters.len(),
+                                    schedules = cfg.break_schedules.len(),
+                                    media = cfg.break_media.len(),
+                                    tickers = cfg.tickers.len(),
+                                    "Sunucudan pano & teneffüs yapılandırması alındı"
+                                );
+                                let _ = signage_tx.send(*cfg);
                             }
                             Ok(ServerToAgent::Ping) => {
                                 debug!("Sunucudan uygulama Ping mesajı alındı");

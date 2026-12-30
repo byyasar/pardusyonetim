@@ -84,7 +84,7 @@ Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: ETAP MYS Gelistiricileri <etap-mys@localhost>
 Depends: libc6, libasound2, libdbus-1-3, libx11-6, libxcb1, libxkbcommon0, libgl1, systemd
-Recommends: zenity | kdialog
+Recommends: zenity | kdialog, chromium | firefox-esr, dconf-cli
 Description: ETAP MYS Tahta Ajani ve Dokunmatik Duyuru Penceresi
  Pardus ETAP 23 etkilesimli tahtalari icin merkezi duyuru alma,
  dokunmatik cevaplama ve canli durum bildirimi saglayan Rust tabanli

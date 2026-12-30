@@ -5,7 +5,9 @@ use crate::config::Config;
 use crate::db::Db;
 use axum::body::Bytes;
 use chrono::Utc;
-use protocol::{ScreenshotMeta, ServerToAgent, UiEvent, VoiceState};
+use protocol::{
+    ManualBreakOverride, ScreenshotMeta, ServerToAgent, SignageBoardStatus, UiEvent, VoiceState,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -89,6 +91,8 @@ pub struct AppState {
     file_transfers: RwLock<VecDeque<StoredFileTransfer>>,
     screenshots: RwLock<HashMap<String, CachedScreenshot>>,
     screenshot_last_req: RwLock<HashMap<String, Instant>>,
+    manual_break_override: RwLock<Option<ManualBreakOverride>>,
+    signage_statuses: RwLock<HashMap<String, SignageBoardStatus>>,
 }
 
 impl AppState {
@@ -106,6 +110,8 @@ impl AppState {
             file_transfers: RwLock::new(VecDeque::new()),
             screenshots: RwLock::new(HashMap::new()),
             screenshot_last_req: RwLock::new(HashMap::new()),
+            manual_break_override: RwLock::new(None),
+            signage_statuses: RwLock::new(HashMap::new()),
         }
     }
 
@@ -398,5 +404,70 @@ impl AppState {
             .values()
             .map(|c| c.meta.clone())
             .collect()
+    }
+
+    /// Aktif manuel teneffüs geçersiz kılma durumunu döndürür (süresi dolmuşsa temizler).
+    pub async fn get_manual_break_override(&self) -> Option<ManualBreakOverride> {
+        let current = self.manual_break_override.read().await.clone();
+        if let Some(ref ov) = current {
+            if !ov.active {
+                return None;
+            }
+            if let Ok(ends) = chrono::DateTime::parse_from_rfc3339(&ov.ends_at_utc) {
+                if Utc::now() >= ends.with_timezone(&Utc) {
+                    *self.manual_break_override.write().await = None;
+                    return None;
+                }
+            }
+        }
+        current
+    }
+
+    /// Manuel teneffüs geçersiz kılma durumunu ayarlar veya temizler.
+    pub async fn set_manual_break_override(&self, ov: Option<ManualBreakOverride>) {
+        *self.manual_break_override.write().await = ov;
+    }
+
+    /// Bir tahtanın son bildirdiği pano durumunu kaydeder.
+    pub async fn update_signage_status(&self, status: SignageBoardStatus) {
+        self.signage_statuses
+            .write()
+            .await
+            .insert(status.board_id.clone(), status);
+    }
+
+    /// Tüm tahtaların son pano durumlarını döndürür.
+    pub async fn list_signage_statuses(&self) -> Vec<SignageBoardStatus> {
+        self.signage_statuses.read().await.values().cloned().collect()
+    }
+
+    /// Belirli bir bağlı tahtaya güncel pano & teneffüs yapılandırmasını gönderir.
+    pub async fn sync_signage_to_board(&self, board_id: &str) {
+        let board_group_id = self
+            .db
+            .get_board(board_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|b| b.group_id);
+        let manual = self.get_manual_break_override().await;
+        if let Ok(cfg) = self
+            .db
+            .build_board_signage_config(board_id, board_group_id.as_deref(), manual)
+            .await
+        {
+            let _ = self
+                .send_to_agent(board_id, ServerToAgent::SignageSync(Box::new(cfg)))
+                .await;
+        }
+    }
+
+    /// Bağlı tüm tahtalara güncel pano & teneffüs yapılandırmasını yayınlar.
+    pub async fn sync_signage_to_all_agents(&self) {
+        let board_ids: Vec<String> = self.agents.read().await.keys().cloned().collect();
+        for board_id in board_ids {
+            self.sync_signage_to_board(&board_id).await;
+        }
+        self.broadcast_ui(UiEvent::SignageUpdated);
     }
 }

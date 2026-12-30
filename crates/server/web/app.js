@@ -75,6 +75,17 @@
     screensTimer: null,
     screenshots: new Map(),
     lightboxBoardId: null,
+    activeSignageTab: "lockscreen",
+    signage: {
+      settings: null,
+      lockscreen_posters: [],
+      break_schedules: [],
+      break_media: [],
+      tickers: [],
+      manual_override: null,
+      board_statuses: [],
+      capabilities: { pdf_converter: null, office_converter: null },
+    },
   };
 
   const dom = {
@@ -96,8 +107,60 @@
 
     navTabManage: document.getElementById("nav-tab-manage"),
     navTabScreens: document.getElementById("nav-tab-screens"),
+    navTabSignage: document.getElementById("nav-tab-signage"),
     manageView: document.getElementById("manage-view"),
     screensView: document.getElementById("screens-view"),
+    signageView: document.getElementById("signage-view"),
+
+    manualBreakMins: document.getElementById("manual-break-mins"),
+    manualBreakTarget: document.getElementById("manual-break-target"),
+    manualBreakStartBtn: document.getElementById("manual-break-start-btn"),
+    manualBreakStopBtn: document.getElementById("manual-break-stop-btn"),
+    manualBreakStatus: document.getElementById("manual-break-status"),
+    signageSettingsBtn: document.getElementById("signage-settings-btn"),
+    signageSettingsModal: document.getElementById("signage-settings-modal"),
+    signageSettingsForm: document.getElementById("signage-settings-form"),
+
+    lockscreenUploadForm: document.getElementById("lockscreen-upload-form"),
+    lsTitle: document.getElementById("ls-title"),
+    lsFile: document.getElementById("ls-file"),
+    lsStartsAt: document.getElementById("ls-starts-at"),
+    lsEndsAt: document.getElementById("ls-ends-at"),
+    lsPriority: document.getElementById("ls-priority"),
+    lsTarget: document.getElementById("ls-target"),
+    lsUploadBtn: document.getElementById("ls-upload-btn"),
+    lsCountBadge: document.getElementById("ls-count-badge"),
+    lockscreenPostersList: document.getElementById("lockscreen-posters-list"),
+    signageBoardStatuses: document.getElementById("signage-board-statuses"),
+
+    seedSchedulesBtn: document.getElementById("seed-schedules-btn"),
+    scheduleCreateForm: document.getElementById("schedule-create-form"),
+    schLabel: document.getElementById("sch-label"),
+    schTarget: document.getElementById("sch-target"),
+    schStart: document.getElementById("sch-start"),
+    schEnd: document.getElementById("sch-end"),
+    schDaysGroup: document.getElementById("sch-days-group"),
+    schedulesList: document.getElementById("schedules-list"),
+
+    signageCapsBadges: document.getElementById("signage-caps-badges"),
+    mediaUploadForm: document.getElementById("media-upload-form"),
+    bmTitle: document.getElementById("bm-title"),
+    bmDuration: document.getElementById("bm-duration"),
+    bmFile: document.getElementById("bm-file"),
+    bmStartsAt: document.getElementById("bm-starts-at"),
+    bmEndsAt: document.getElementById("bm-ends-at"),
+    bmTarget: document.getElementById("bm-target"),
+    bmUploadBtn: document.getElementById("bm-upload-btn"),
+    breakMediaList: document.getElementById("break-media-list"),
+
+    tickerCreateForm: document.getElementById("ticker-create-form"),
+    tkText: document.getElementById("tk-text"),
+    tkStartsAt: document.getElementById("tk-starts-at"),
+    tkEndsAt: document.getElementById("tk-ends-at"),
+    tkPriority: document.getElementById("tk-priority"),
+    tkTarget: document.getElementById("tk-target"),
+    tkCountBadge: document.getElementById("tk-count-badge"),
+    tickersList: document.getElementById("tickers-list"),
 
     boardGroupFilter: document.getElementById("board-group-filter"),
     manageGroupsBtn: document.getElementById("manage-groups-btn"),
@@ -583,6 +646,21 @@
         }
         if (state.lightboxBoardId === evt.board_id) {
           updateLightboxDisplay(evt.board_id);
+        }
+      }
+    } else if (evt.type === "SignageUpdated") {
+      if (state.activeMainTab === "signage") {
+        loadSignageOverview();
+      }
+    } else if (evt.type === "SignageBoardStatusUpdated") {
+      if (evt.board_id) {
+        const list = state.signage.board_statuses || [];
+        const idx = list.findIndex((s) => s.board_id === evt.board_id);
+        if (idx >= 0) list[idx] = evt;
+        else list.push(evt);
+        state.signage.board_statuses = list;
+        if (state.activeMainTab === "signage") {
+          renderSignageBoardStatuses();
         }
       }
     }
@@ -2409,23 +2487,607 @@
   /* ==================== EKRAN ÖNİZLEME SEKMESİ ==================== */
 
   function switchMainTab(tab) {
-    const isScreens = tab === "screens";
-    state.activeMainTab = isScreens ? "screens" : "manage";
+    const next = tab === "screens" ? "screens" : tab === "signage" ? "signage" : "manage";
+    state.activeMainTab = next;
 
-    dom.navTabManage.classList.toggle("active", !isScreens);
-    dom.navTabManage.setAttribute("aria-selected", String(!isScreens));
-    dom.navTabScreens.classList.toggle("active", isScreens);
-    dom.navTabScreens.setAttribute("aria-selected", String(isScreens));
+    dom.navTabManage.classList.toggle("active", next === "manage");
+    dom.navTabManage.setAttribute("aria-selected", String(next === "manage"));
+    dom.navTabScreens.classList.toggle("active", next === "screens");
+    dom.navTabScreens.setAttribute("aria-selected", String(next === "screens"));
+    if (dom.navTabSignage) {
+      dom.navTabSignage.classList.toggle("active", next === "signage");
+      dom.navTabSignage.setAttribute("aria-selected", String(next === "signage"));
+    }
 
-    dom.manageView.classList.toggle("hidden", isScreens);
-    dom.screensView.classList.toggle("hidden", !isScreens);
+    dom.manageView.classList.toggle("hidden", next !== "manage");
+    dom.screensView.classList.toggle("hidden", next !== "screens");
+    if (dom.signageView) {
+      dom.signageView.classList.toggle("hidden", next !== "signage");
+    }
 
-    if (isScreens) {
+    if (next === "screens") {
       renderScreensGrid();
       updateScreensToggleUi();
     } else {
       stopScreensPreview();
     }
+
+    if (next === "signage") {
+      syncSignageTargetSelects();
+      loadSignageOverview();
+    }
+  }
+
+  /* ==================== PANO & TENEFFÜS SEKMESİ ==================== */
+
+  function parseTargetSelectValue(val) {
+    if (!val || val === "all") return { target_type: "all", target_id: null };
+    if (val.startsWith("group:")) {
+      return { target_type: "group", target_id: val.slice(6) };
+    }
+    if (val.startsWith("board:")) {
+      return { target_type: "board", target_id: val.slice(6) };
+    }
+    return { target_type: "all", target_id: null };
+  }
+
+  function formatTargetLabel(targetType, targetId) {
+    if (targetType === "group" && targetId) {
+      const grp = state.groups.find((g) => g.id === targetId);
+      return grp ? `Grup: ${grp.name}` : "Grup";
+    }
+    if (targetType === "board" && targetId) {
+      const b = state.boards.find((x) => x.id === targetId);
+      return b ? `Tahta: ${b.name}` : "Tahta";
+    }
+    return "Tüm Tahtalar";
+  }
+
+  function syncSignageTargetSelects() {
+    const selects = [
+      dom.manualBreakTarget,
+      dom.lsTarget,
+      dom.schTarget,
+      dom.bmTarget,
+      dom.tkTarget,
+    ].filter(Boolean);
+
+    for (const sel of selects) {
+      const prev = sel.value || "all";
+      sel.replaceChildren();
+      const allOpt = document.createElement("option");
+      allOpt.value = "all";
+      allOpt.textContent = "Tüm Tahtalar";
+      sel.appendChild(allOpt);
+
+      if (state.groups.length > 0) {
+        const og = document.createElement("optgroup");
+        og.label = "Gruplar";
+        for (const g of state.groups) {
+          const opt = document.createElement("option");
+          opt.value = `group:${g.id}`;
+          opt.textContent = `📁 ${g.name}`;
+          og.appendChild(opt);
+        }
+        sel.appendChild(og);
+      }
+
+      if (state.boards.length > 0) {
+        const ob = document.createElement("optgroup");
+        ob.label = "Tahtalar";
+        for (const b of sortBoards(state.boards)) {
+          const opt = document.createElement("option");
+          opt.value = `board:${b.id}`;
+          opt.textContent = `🖥️ ${b.name}`;
+          ob.appendChild(opt);
+        }
+        sel.appendChild(ob);
+      }
+
+      sel.value = [...sel.options].some((o) => o.value === prev) ? prev : "all";
+    }
+  }
+
+  function switchSignageTab(tab) {
+    state.activeSignageTab = tab;
+    for (const btn of document.querySelectorAll("[data-signage-tab]")) {
+      const active = btn.getAttribute("data-signage-tab") === tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    for (const name of ["lockscreen", "breaks", "tickers"]) {
+      const pane = document.getElementById(`signage-pane-${name}`);
+      if (pane) pane.classList.toggle("hidden", name !== tab);
+    }
+  }
+
+  function formatDaysMask(mask) {
+    const names = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+    if (mask === 31) return "Hafta İçi";
+    if (mask === 127) return "Her Gün";
+    return names.filter((_, i) => (mask & (1 << i)) !== 0).join(", ") || "-";
+  }
+
+  function dateRangeStatusBadge(startsAt, endsAt, enabled) {
+    if (!enabled) return { text: "Pasif", cls: "pill-muted" };
+    const now = Date.now();
+    if (startsAt) {
+      const s = Date.parse(startsAt);
+      if (!Number.isNaN(s) && now < s) return { text: "Planlandı", cls: "pill-info" };
+    }
+    if (endsAt) {
+      const e = Date.parse(endsAt);
+      if (!Number.isNaN(e) && now > e) return { text: "Süresi Doldu", cls: "pill-danger" };
+    }
+    return { text: "Aktif", cls: "pill-success" };
+  }
+
+  function formatDateRangeText(startsAt, endsAt) {
+    if (!startsAt && !endsAt) return "Süresiz (Her zaman)";
+    const fmt = (v) => (v ? v.replace("T", " ").slice(0, 16) : "—");
+    return `${fmt(startsAt)} → ${fmt(endsAt)}`;
+  }
+
+  async function loadSignageOverview() {
+    try {
+      const data = await apiRequest("/api/signage/overview");
+      state.signage = {
+        settings: data.settings || null,
+        lockscreen_posters: Array.isArray(data.lockscreen_posters) ? data.lockscreen_posters : [],
+        break_schedules: Array.isArray(data.break_schedules) ? data.break_schedules : [],
+        break_media: Array.isArray(data.break_media) ? data.break_media : [],
+        tickers: Array.isArray(data.tickers) ? data.tickers : [],
+        manual_override: data.manual_override || null,
+        board_statuses: Array.isArray(data.board_statuses) ? data.board_statuses : [],
+        capabilities: data.capabilities || { pdf_converter: null, office_converter: null },
+      };
+      renderSignageAll();
+    } catch (err) {
+      showToast(err.message || "Pano verileri yüklenemedi.", "error");
+    }
+  }
+
+  function renderSignageAll() {
+    syncSignageTargetSelects();
+    renderManualBreakUi();
+    renderSignageCapabilities();
+    renderLockscreenPosters();
+    renderSignageBoardStatuses();
+    renderBreakSchedules();
+    renderBreakMediaList();
+    renderTickersList();
+  }
+
+  function renderManualBreakUi() {
+    const ov = state.signage.manual_override;
+    const active = Boolean(ov && ov.active);
+    dom.manualBreakStopBtn.classList.toggle("hidden", !active);
+    if (active) {
+      const endStr = ov.ends_at_utc ? formatTimeShort(ov.ends_at_utc) : "";
+      const targetStr = formatTargetLabel(ov.target_type, ov.target_id);
+      dom.manualBreakStatus.textContent = `🟢 Manuel Teneffüs Panosu yayında (${targetStr}) — Bitiş: ${endStr}`;
+      dom.manualBreakStatus.classList.remove("hidden");
+    } else {
+      dom.manualBreakStatus.classList.add("hidden");
+    }
+  }
+
+  function renderSignageCapabilities() {
+    if (!dom.signageCapsBadges) return;
+    const caps = state.signage.capabilities || {};
+    dom.signageCapsBadges.replaceChildren();
+
+    const pdfBadge = document.createElement("span");
+    pdfBadge.className = `pill ${caps.pdf_converter ? "pill-success" : "pill-danger"}`;
+    pdfBadge.textContent = caps.pdf_converter ? "PDF: Hazır" : "PDF: pdftoppm yok";
+    dom.signageCapsBadges.appendChild(pdfBadge);
+
+    const offBadge = document.createElement("span");
+    offBadge.className = `pill ${caps.office_converter ? "pill-success" : "pill-muted"}`;
+    offBadge.textContent = caps.office_converter
+      ? "PPTX/ODP: Hazır"
+      : "PPTX/ODP: LibreOffice gerekli";
+    offBadge.title = caps.office_converter
+      ? caps.office_converter
+      : "PPTX/ODP yüklemek için sunucuya LibreOffice (soffice) kurun veya PDF yükleyin.";
+    dom.signageCapsBadges.appendChild(offBadge);
+  }
+
+  function renderLockscreenPosters() {
+    const list = state.signage.lockscreen_posters || [];
+    dom.lsCountBadge.textContent = `${list.length} görsel`;
+    dom.lockscreenPostersList.replaceChildren();
+
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Henüz kilit ekranı duyuru görseli eklenmedi.";
+      dom.lockscreenPostersList.appendChild(empty);
+      return;
+    }
+
+    for (const p of list) {
+      const card = document.createElement("div");
+      card.className = `signage-card${p.enabled ? "" : " disabled"}`;
+
+      const thumb = document.createElement("div");
+      thumb.className = "signage-card-thumb";
+      const img = document.createElement("img");
+      img.src = `/api/signage/lockscreen/${encodeURIComponent(p.id)}/preview`;
+      img.alt = p.title;
+      thumb.appendChild(img);
+
+      const body = document.createElement("div");
+      body.className = "signage-card-body";
+
+      const titleRow = document.createElement("div");
+      titleRow.style.display = "flex";
+      titleRow.style.justifyContent = "space-between";
+      titleRow.style.gap = "6px";
+      const title = document.createElement("div");
+      title.className = "signage-card-title";
+      title.textContent = p.title;
+      const badgeInfo = dateRangeStatusBadge(p.starts_at, p.ends_at, p.enabled);
+      const badge = document.createElement("span");
+      badge.className = `pill ${badgeInfo.cls}`;
+      badge.textContent = badgeInfo.text;
+      titleRow.append(title, badge);
+
+      const meta = document.createElement("div");
+      meta.className = "signage-card-meta";
+      meta.innerHTML = `
+        <span>📅 ${escapeHtml(formatDateRangeText(p.starts_at, p.ends_at))}</span>
+        <span>🎯 ${escapeHtml(formatTargetLabel(p.target_type, p.target_id))} • Öncelik: ${p.priority}</span>
+      `;
+
+      const actions = document.createElement("div");
+      actions.className = "signage-card-actions";
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-secondary btn-xs";
+      toggleBtn.textContent = p.enabled ? "Pasif Yap" : "Aktif Yap";
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/signage/lockscreen/${encodeURIComponent(p.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: !p.enabled }),
+          });
+          await loadSignageOverview();
+        } catch (err) {
+          showToast(err.message || "Güncellenemedi.", "error");
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger btn-xs";
+      delBtn.textContent = "Sil";
+      delBtn.addEventListener("click", async () => {
+        if (!window.confirm(`"${p.title}" görselini silmek istiyor musunuz?`)) return;
+        try {
+          await apiRequest(`/api/signage/lockscreen/${encodeURIComponent(p.id)}`, {
+            method: "DELETE",
+          });
+          await loadSignageOverview();
+          showToast("Kilit ekranı görseli silindi.", "success");
+        } catch (err) {
+          showToast(err.message || "Silinemedi.", "error");
+        }
+      });
+
+      actions.append(toggleBtn, delBtn);
+      body.append(titleRow, meta, actions);
+      card.append(thumb, body);
+      dom.lockscreenPostersList.appendChild(card);
+    }
+  }
+
+  function renderSignageBoardStatuses() {
+    if (!dom.signageBoardStatuses) return;
+    const list = state.signage.board_statuses || [];
+    dom.signageBoardStatuses.replaceChildren();
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted-text";
+      empty.textContent = "Henüz tahtalardan pano senkronizasyon raporu gelmedi.";
+      dom.signageBoardStatuses.appendChild(empty);
+      return;
+    }
+
+    for (const st of list) {
+      const row = document.createElement("div");
+      row.className = "board-sig-row";
+      const left = document.createElement("div");
+      left.innerHTML = `<strong>${escapeHtml(st.board_name)}</strong>`;
+      const right = document.createElement("div");
+      right.style.display = "flex";
+      right.style.gap = "8px";
+      right.style.flexWrap = "wrap";
+
+      if (st.lockscreen_error) {
+        const errSpan = document.createElement("span");
+        errSpan.className = "pill pill-danger";
+        errSpan.textContent = `🔒 ${st.lockscreen_error}`;
+        right.appendChild(errSpan);
+      } else if (st.lockscreen_active_id) {
+        const okSpan = document.createElement("span");
+        okSpan.className = "pill pill-success";
+        okSpan.textContent = "🔒 Kilit Görseli Aktif";
+        right.appendChild(okSpan);
+      } else {
+        const defSpan = document.createElement("span");
+        defSpan.className = "pill pill-muted";
+        defSpan.textContent = "🔒 Varsayılan";
+        right.appendChild(defSpan);
+      }
+
+      if (st.break_board_error) {
+        const bErr = document.createElement("span");
+        bErr.className = "pill pill-danger";
+        bErr.textContent = `⏱️ ${st.break_board_error}`;
+        right.appendChild(bErr);
+      } else if (st.break_board_active) {
+        const bAct = document.createElement("span");
+        bAct.className = "pill pill-info";
+        bAct.textContent = "⏱️ Teneffüs Panosu Açık";
+        right.appendChild(bAct);
+      }
+
+      row.append(left, right);
+      dom.signageBoardStatuses.appendChild(row);
+    }
+  }
+
+  function renderBreakSchedules() {
+    const list = state.signage.break_schedules || [];
+    dom.schedulesList.replaceChildren();
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Henüz teneffüs saati tanımlanmadı. Yukarıdan ekleyin veya 'Örnek Program Ekle'ye basın.";
+      dom.schedulesList.appendChild(empty);
+      return;
+    }
+
+    for (const s of list) {
+      const row = document.createElement("div");
+      row.className = `schedule-row${s.enabled ? "" : " disabled"}`;
+
+      const left = document.createElement("div");
+      left.innerHTML = `
+        <div><strong>${escapeHtml(s.label)}</strong> <span class="schedule-time-pill">${escapeHtml(s.start_time)} – ${escapeHtml(s.end_time)}</span></div>
+        <div class="muted-text" style="font-size:11.5px;margin-top:2px;">${escapeHtml(formatDaysMask(s.days_mask))} • ${escapeHtml(formatTargetLabel(s.target_type, s.target_id))}</div>
+      `;
+
+      const actions = document.createElement("div");
+      actions.style.display = "flex";
+      actions.style.gap = "6px";
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-secondary btn-xs";
+      toggleBtn.textContent = s.enabled ? "Kapat" : "Aç";
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/signage/schedules/${encodeURIComponent(s.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: !s.enabled }),
+          });
+          await loadSignageOverview();
+        } catch (err) {
+          showToast(err.message || "Güncellenemedi.", "error");
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger btn-xs";
+      delBtn.textContent = "Sil";
+      delBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/signage/schedules/${encodeURIComponent(s.id)}`, {
+            method: "DELETE",
+          });
+          await loadSignageOverview();
+        } catch (err) {
+          showToast(err.message || "Silinemedi.", "error");
+        }
+      });
+
+      actions.append(toggleBtn, delBtn);
+      row.append(left, actions);
+      dom.schedulesList.appendChild(row);
+    }
+  }
+
+  function renderBreakMediaList() {
+    const list = state.signage.break_media || [];
+    dom.breakMediaList.replaceChildren();
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Henüz teneffüs panosu medyası eklenmedi (Resim, Video, PDF, PPTX, ODP).";
+      dom.breakMediaList.appendChild(empty);
+      return;
+    }
+
+    list.forEach((m, index) => {
+      const card = document.createElement("div");
+      card.className = `signage-card${m.enabled ? "" : " disabled"}`;
+
+      const thumb = document.createElement("div");
+      thumb.className = "signage-card-thumb";
+      if (m.media_type === "video") {
+        const vid = document.createElement("video");
+        vid.src = `/api/signage/media/${encodeURIComponent(m.id)}/preview`;
+        vid.muted = true;
+        vid.preload = "metadata";
+        thumb.appendChild(vid);
+      } else {
+        const img = document.createElement("img");
+        img.src = `/api/signage/media/${encodeURIComponent(m.id)}/preview`;
+        img.alt = m.title;
+        thumb.appendChild(img);
+      }
+
+      const body = document.createElement("div");
+      body.className = "signage-card-body";
+
+      const typeLabel =
+        m.media_type === "video"
+          ? "🎬 Video"
+          : m.media_type === "presentation"
+          ? `📊 Sunum (${m.slide_count} slayt)`
+          : "🖼️ Resim";
+
+      const title = document.createElement("div");
+      title.className = "signage-card-title";
+      title.textContent = m.title;
+
+      const meta = document.createElement("div");
+      meta.className = "signage-card-meta";
+      meta.innerHTML = `
+        <span>${escapeHtml(typeLabel)} • ${m.media_type === "video" ? "Doğal süre" : `${m.duration_secs} sn`}</span>
+        <span>🎯 ${escapeHtml(formatTargetLabel(m.target_type, m.target_id))}</span>
+        <span>📅 ${escapeHtml(formatDateRangeText(m.starts_at, m.ends_at))}</span>
+      `;
+
+      const actions = document.createElement("div");
+      actions.className = "signage-card-actions";
+
+      const moveWrap = document.createElement("div");
+      moveWrap.style.display = "flex";
+      moveWrap.style.gap = "4px";
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "btn btn-ghost btn-xs";
+      upBtn.textContent = "↑";
+      upBtn.disabled = index === 0;
+      upBtn.addEventListener("click", async () => {
+        await apiRequest(`/api/signage/media/${encodeURIComponent(m.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ sort_order: m.sort_order - 15 }),
+        });
+        await loadSignageOverview();
+      });
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = "btn btn-ghost btn-xs";
+      downBtn.textContent = "↓";
+      downBtn.disabled = index === list.length - 1;
+      downBtn.addEventListener("click", async () => {
+        await apiRequest(`/api/signage/media/${encodeURIComponent(m.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ sort_order: m.sort_order + 15 }),
+        });
+        await loadSignageOverview();
+      });
+      moveWrap.append(upBtn, downBtn);
+
+      const rightWrap = document.createElement("div");
+      rightWrap.style.display = "flex";
+      rightWrap.style.gap = "4px";
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-secondary btn-xs";
+      toggleBtn.textContent = m.enabled ? "Pasif" : "Aktif";
+      toggleBtn.addEventListener("click", async () => {
+        await apiRequest(`/api/signage/media/${encodeURIComponent(m.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ enabled: !m.enabled }),
+        });
+        await loadSignageOverview();
+      });
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger btn-xs";
+      delBtn.textContent = "Sil";
+      delBtn.addEventListener("click", async () => {
+        if (!window.confirm(`"${m.title}" medyasını silmek istiyor musunuz?`)) return;
+        await apiRequest(`/api/signage/media/${encodeURIComponent(m.id)}`, {
+          method: "DELETE",
+        });
+        await loadSignageOverview();
+        showToast("Medya silindi.", "success");
+      });
+      rightWrap.append(toggleBtn, delBtn);
+
+      actions.append(moveWrap, rightWrap);
+      body.append(title, meta, actions);
+      card.append(thumb, body);
+      dom.breakMediaList.appendChild(card);
+    });
+  }
+
+  function renderTickersList() {
+    const list = state.signage.tickers || [];
+    dom.tkCountBadge.textContent = `${list.length} duyuru`;
+    dom.tickersList.replaceChildren();
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Henüz kayan duyuru eklenmedi.";
+      dom.tickersList.appendChild(empty);
+      return;
+    }
+
+    for (const t of list) {
+      const row = document.createElement("div");
+      row.className = `ticker-row${t.enabled ? "" : " disabled"}`;
+      const left = document.createElement("div");
+      left.innerHTML = `
+        <div><strong>${escapeHtml(t.text)}</strong></div>
+        <div class="muted-text" style="font-size:11.5px;margin-top:3px;">
+          🎯 ${escapeHtml(formatTargetLabel(t.target_type, t.target_id))} • 📅 ${escapeHtml(formatDateRangeText(t.starts_at, t.ends_at))}
+        </div>
+      `;
+
+      const actions = document.createElement("div");
+      actions.style.display = "flex";
+      actions.style.gap = "6px";
+      actions.style.flexShrink = "0";
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-secondary btn-xs";
+      toggleBtn.textContent = t.enabled ? "Pasif" : "Aktif";
+      toggleBtn.addEventListener("click", async () => {
+        await apiRequest(`/api/signage/tickers/${encodeURIComponent(t.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ enabled: !t.enabled }),
+        });
+        await loadSignageOverview();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger btn-xs";
+      delBtn.textContent = "Sil";
+      delBtn.addEventListener("click", async () => {
+        await apiRequest(`/api/signage/tickers/${encodeURIComponent(t.id)}`, {
+          method: "DELETE",
+        });
+        await loadSignageOverview();
+      });
+
+      actions.append(toggleBtn, delBtn);
+      row.append(left, actions);
+      dom.tickersList.appendChild(row);
+    }
+  }
+
+  function openSignageSettingsModal() {
+    const s = state.signage.settings || {};
+    document.getElementById("set-school-name").value = s.school_name || "ETAP Akıllı Tahta Panosu";
+    document.getElementById("set-theme").value = s.theme || "dark";
+    document.getElementById("set-ticker-speed").value = s.ticker_speed || "normal";
+    document.getElementById("set-lockscreen-enabled").checked = s.lockscreen_enabled !== false;
+    document.getElementById("set-break-enabled").checked = s.break_board_enabled !== false;
+    document.getElementById("set-show-clock").checked = s.show_clock !== false;
+    document.getElementById("set-show-countdown").checked = s.show_countdown !== false;
+    document.getElementById("set-video-muted").checked = s.video_muted !== false;
+    document.getElementById("set-allow-dismiss").checked = s.allow_teacher_dismiss !== false;
+    openModal(dom.signageSettingsModal);
   }
 
   function getScreenPreviewBoards() {
@@ -2943,6 +3605,240 @@
       tabBtn.addEventListener("click", () => {
         const tab = tabBtn.getAttribute("data-compose-tab");
         switchComposeTab(tab);
+      });
+    }
+
+    // Pano & Teneffüs alt sekmeleri ve formları
+    for (const sTab of document.querySelectorAll("[data-signage-tab]")) {
+      sTab.addEventListener("click", () => {
+        switchSignageTab(sTab.getAttribute("data-signage-tab"));
+      });
+    }
+
+    if (dom.signageSettingsBtn) {
+      dom.signageSettingsBtn.addEventListener("click", openSignageSettingsModal);
+    }
+
+    if (dom.signageSettingsForm) {
+      dom.signageSettingsForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const payload = {
+            school_name: document.getElementById("set-school-name").value.trim(),
+            theme: document.getElementById("set-theme").value,
+            ticker_speed: document.getElementById("set-ticker-speed").value,
+            lockscreen_enabled: document.getElementById("set-lockscreen-enabled").checked,
+            break_board_enabled: document.getElementById("set-break-enabled").checked,
+            show_clock: document.getElementById("set-show-clock").checked,
+            show_countdown: document.getElementById("set-show-countdown").checked,
+            video_muted: document.getElementById("set-video-muted").checked,
+            allow_teacher_dismiss: document.getElementById("set-allow-dismiss").checked,
+          };
+          await apiRequest("/api/signage/settings", {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          });
+          closeModal(dom.signageSettingsModal);
+          await loadSignageOverview();
+          showToast("Pano ayarları kaydedildi ve tahtalara iletildi.", "success");
+        } catch (err) {
+          showToast(err.message || "Ayarlar kaydedilemedi.", "error");
+        }
+      });
+    }
+
+    if (dom.manualBreakStartBtn) {
+      dom.manualBreakStartBtn.addEventListener("click", async () => {
+        const mins = Math.max(1, Number(dom.manualBreakMins.value) || 10);
+        const target = parseTargetSelectValue(dom.manualBreakTarget.value);
+        try {
+          await apiRequest("/api/signage/break/manual", {
+            method: "POST",
+            body: JSON.stringify({
+              active: true,
+              duration_mins: mins,
+              label: `Teneffüs Panosu (${mins} dk)`,
+              target_type: target.target_type,
+              target_id: target.target_id,
+            }),
+          });
+          await loadSignageOverview();
+          showToast(`Teneffüs panosu ${mins} dakikalığına başlatıldı.`, "success");
+        } catch (err) {
+          showToast(err.message || "Başlatılamadı.", "error");
+        }
+      });
+    }
+
+    if (dom.manualBreakStopBtn) {
+      dom.manualBreakStopBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest("/api/signage/break/manual", {
+            method: "POST",
+            body: JSON.stringify({ active: false }),
+          });
+          await loadSignageOverview();
+          showToast("Manuel teneffüs panosu durduruldu.", "success");
+        } catch (err) {
+          showToast(err.message || "Durdurulamadı.", "error");
+        }
+      });
+    }
+
+    if (dom.lockscreenUploadForm) {
+      dom.lockscreenUploadForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const file = dom.lsFile.files && dom.lsFile.files[0];
+        if (!file) {
+          showToast("Lütfen bir görsel dosyası seçin.", "error");
+          return;
+        }
+        const target = parseTargetSelectValue(dom.lsTarget.value);
+        const qs = new URLSearchParams({
+          file_name: file.name,
+          title: dom.lsTitle.value.trim() || file.name,
+          priority: String(Number(dom.lsPriority.value) || 0),
+          target_type: target.target_type,
+        });
+        if (dom.lsStartsAt.value) qs.set("starts_at", dom.lsStartsAt.value);
+        if (dom.lsEndsAt.value) qs.set("ends_at", dom.lsEndsAt.value);
+        if (target.target_id) qs.set("target_id", target.target_id);
+
+        dom.lsUploadBtn.disabled = true;
+        try {
+          const resp = await fetch(`/api/signage/lockscreen?${qs.toString()}`, {
+            method: "POST",
+            body: file,
+            credentials: "same-origin",
+          });
+          if (!resp.ok) {
+            const errData = await resp.json().catch(() => ({}));
+            throw new Error(errData.error || "Yükleme başarısız.");
+          }
+          dom.lockscreenUploadForm.reset();
+          await loadSignageOverview();
+          showToast("Kilit ekranı görseli yüklendi ve tahtalara iletildi.", "success");
+        } catch (err) {
+          showToast(err.message || "Görsel yüklenemedi.", "error");
+        } finally {
+          dom.lsUploadBtn.disabled = false;
+        }
+      });
+    }
+
+    if (dom.seedSchedulesBtn) {
+      dom.seedSchedulesBtn.addEventListener("click", async () => {
+        try {
+          const res = await apiRequest("/api/signage/schedules/seed-default", {
+            method: "POST",
+          });
+          await loadSignageOverview();
+          showToast(`${res.added || 7} örnek teneffüs saati eklendi.`, "success");
+        } catch (err) {
+          showToast(err.message || "Örnek program eklenemedi.", "error");
+        }
+      });
+    }
+
+    if (dom.scheduleCreateForm) {
+      dom.scheduleCreateForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        let daysMask = 0;
+        for (const cb of dom.schDaysGroup.querySelectorAll("input[type='checkbox']:checked")) {
+          daysMask |= Number(cb.value) || 0;
+        }
+        const target = parseTargetSelectValue(dom.schTarget.value);
+        try {
+          await apiRequest("/api/signage/schedules", {
+            method: "POST",
+            body: JSON.stringify({
+              label: dom.schLabel.value.trim(),
+              days_mask: daysMask,
+              start_time: dom.schStart.value,
+              end_time: dom.schEnd.value,
+              target_type: target.target_type,
+              target_id: target.target_id,
+              enabled: true,
+            }),
+          });
+          dom.schLabel.value = "";
+          await loadSignageOverview();
+          showToast("Teneffüs zaman dilimi eklendi.", "success");
+        } catch (err) {
+          showToast(err.message || "Eklenemedi.", "error");
+        }
+      });
+    }
+
+    if (dom.mediaUploadForm) {
+      dom.mediaUploadForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const file = dom.bmFile.files && dom.bmFile.files[0];
+        if (!file) {
+          showToast("Lütfen bir medya veya sunum dosyası seçin.", "error");
+          return;
+        }
+        const target = parseTargetSelectValue(dom.bmTarget.value);
+        const nextOrder = (state.signage.break_media.length + 1) * 10;
+        const qs = new URLSearchParams({
+          file_name: file.name,
+          title: dom.bmTitle.value.trim() || file.name,
+          duration_secs: String(Math.max(3, Number(dom.bmDuration.value) || 10)),
+          sort_order: String(nextOrder),
+          target_type: target.target_type,
+        });
+        if (dom.bmStartsAt.value) qs.set("starts_at", dom.bmStartsAt.value);
+        if (dom.bmEndsAt.value) qs.set("ends_at", dom.bmEndsAt.value);
+        if (target.target_id) qs.set("target_id", target.target_id);
+
+        dom.bmUploadBtn.disabled = true;
+        dom.bmUploadBtn.textContent = "⏳ Yükleniyor / Dönüştürülüyor...";
+        try {
+          const resp = await fetch(`/api/signage/media?${qs.toString()}`, {
+            method: "POST",
+            body: file,
+            credentials: "same-origin",
+          });
+          if (!resp.ok) {
+            const errData = await resp.json().catch(() => ({}));
+            throw new Error(errData.error || "Medya yüklenemedi.");
+          }
+          dom.mediaUploadForm.reset();
+          dom.bmDuration.value = "10";
+          await loadSignageOverview();
+          showToast("Medya başarıyla yüklendi ve tahtalara iletildi.", "success");
+        } catch (err) {
+          showToast(err.message || "Medya yüklenemedi.", "error");
+        } finally {
+          dom.bmUploadBtn.disabled = false;
+          dom.bmUploadBtn.textContent = "⬆️ Medyayı Yükle";
+        }
+      });
+    }
+
+    if (dom.tickerCreateForm) {
+      dom.tickerCreateForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const target = parseTargetSelectValue(dom.tkTarget.value);
+        try {
+          await apiRequest("/api/signage/tickers", {
+            method: "POST",
+            body: JSON.stringify({
+              text: dom.tkText.value.trim(),
+              priority: Number(dom.tkPriority.value) || 0,
+              starts_at: dom.tkStartsAt.value || null,
+              ends_at: dom.tkEndsAt.value || null,
+              target_type: target.target_type,
+              target_id: target.target_id,
+              enabled: true,
+            }),
+          });
+          dom.tickerCreateForm.reset();
+          await loadSignageOverview();
+          showToast("Kayan duyuru eklendi.", "success");
+        } catch (err) {
+          showToast(err.message || "Kayan duyuru eklenemedi.", "error");
+        }
       });
     }
 

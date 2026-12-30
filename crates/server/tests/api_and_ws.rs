@@ -306,6 +306,12 @@ async fn test_agent_ws_auth_register_and_announcement_flow() {
         other => panic!("Registered bekleniyordu, gelen: {other:?}"),
     }
 
+    // Ardından ilk SignageSync yapılandırmasını almalı
+    match next_server_to_agent(&mut agent_ws).await {
+        ServerToAgent::SignageSync(cfg) => assert!(!cfg.server_time_utc.is_empty()),
+        other => panic!("SignageSync bekleniyordu, gelen: {other:?}"),
+    }
+
     // UI WS BoardUpdated (online=true) almalı
     match next_ui_event(&mut ui_ws).await {
         UiEvent::BoardUpdated(b) => {

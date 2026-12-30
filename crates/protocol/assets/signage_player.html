@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ETAP MYS — Teneffüs Panosu</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: rgba(15, 23, 42, 0.78);
+      --surface-strong: rgba(15, 23, 42, 0.92);
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+      --border: rgba(148, 163, 184, 0.28);
+      --accent: #38bdf8;
+      --accent-bg: rgba(56, 189, 248, 0.18);
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --ticker-bg: rgba(15, 23, 42, 0.92);
+      --ticker-badge: #2563eb;
+    }
+
+    body.theme-light {
+      --bg: #e2e8f0;
+      --surface: rgba(255, 255, 255, 0.86);
+      --surface-strong: rgba(255, 255, 255, 0.96);
+      --text: #0f172a;
+      --muted: #475569;
+      --border: rgba(15, 23, 42, 0.14);
+      --accent: #0284c7;
+      --accent-bg: rgba(2, 132, 199, 0.12);
+      --ticker-bg: rgba(15, 23, 42, 0.94);
+      --ticker-badge: #2563eb;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, sans-serif;
+      user-select: none;
+    }
+
+    .stage {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg);
+      overflow: hidden;
+    }
+
+    .stage-blur-bg {
+      position: absolute;
+      inset: -40px;
+      background-size: cover;
+      background-position: center;
+      filter: blur(30px) brightness(0.42);
+      transform: scale(1.08);
+      opacity: 0;
+      transition: opacity 0.6s ease;
+    }
+    .stage-blur-bg.visible { opacity: 1; }
+
+    .stage-media {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 86px 0 64px 0;
+    }
+    body.no-ticker .stage-media { padding-bottom: 12px; }
+
+    .stage-media img,
+    .stage-media video {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      border-radius: 6px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      transition: opacity 0.45s ease;
+    }
+    .stage-media img.visible,
+    .stage-media video.visible { opacity: 1; }
+
+    .empty-hero {
+      position: relative;
+      z-index: 2;
+      text-align: center;
+      padding: 40px 56px;
+      border-radius: 28px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(16px);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+      max-width: 820px;
+    }
+    .empty-hero .hero-school {
+      font-size: 28px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 10px;
+      letter-spacing: 0.02em;
+    }
+    .empty-hero .hero-label {
+      font-size: 22px;
+      color: var(--muted);
+      margin-bottom: 24px;
+    }
+    .empty-hero .hero-clock {
+      font-size: 96px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.04em;
+      line-height: 1.05;
+    }
+    .empty-hero .hero-countdown {
+      margin-top: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 28px;
+      border-radius: 16px;
+      background: var(--accent-bg);
+      border: 1px solid var(--accent);
+      font-size: 30px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 78px;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 0 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+    .school-badge {
+      padding: 6px 14px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+    .school-info {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .school-name {
+      font-size: 20px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .break-label {
+      font-size: 14px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-shrink: 0;
+    }
+
+    .countdown-box {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 18px;
+      border-radius: 14px;
+      background: var(--accent-bg);
+      border: 1.5px solid var(--accent);
+    }
+    .countdown-box.ending {
+      background: rgba(239, 68, 68, 0.22);
+      border-color: var(--danger);
+      animation: pulseWarn 1s infinite alternate;
+    }
+    @keyframes pulseWarn {
+      from { transform: scale(1); }
+      to { transform: scale(1.03); }
+    }
+    .countdown-caption {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .countdown-value {
+      font-size: 30px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+
+    .clock-box {
+      text-align: right;
+    }
+    .clock-time {
+      font-size: 30px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.05;
+    }
+    .clock-date {
+      font-size: 13px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .dismiss-btn {
+      padding: 10px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    .dismiss-btn:hover { background: rgba(239, 68, 68, 0.85); color: #fff; border-color: transparent; }
+    .dismiss-btn:active { transform: scale(0.96); }
+
+    .slide-indicator {
+      position: fixed;
+      right: 22px;
+      bottom: 72px;
+      z-index: 9;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: var(--surface-strong);
+      border: 1px solid var(--border);
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+      backdrop-filter: blur(8px);
+    }
+    body.no-ticker .slide-indicator { bottom: 20px; }
+
+    .ticker-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 56px;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      background: var(--ticker-bg);
+      color: #f8fafc;
+      border-top: 2px solid var(--accent);
+      overflow: hidden;
+    }
+    .ticker-badge {
+      flex-shrink: 0;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      padding: 0 22px;
+      background: var(--ticker-badge);
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      z-index: 2;
+      box-shadow: 8px 0 18px rgba(0, 0, 0, 0.35);
+    }
+    .ticker-viewport {
+      flex: 1;
+      overflow: hidden;
+      white-space: nowrap;
+      position: relative;
+      height: 100%;
+      display: flex;
+      align-items: center;
+    }
+    .ticker-track {
+      display: inline-block;
+      padding-left: 100%;
+      font-size: 23px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      will-change: transform;
+      animation: tickerScroll 28s linear infinite;
+    }
+    @keyframes tickerScroll {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-100%); }
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="school-badge">ETAP</span>
+      <div class="school-info">
+        <div id="school-name" class="school-name">Teneffüs Panosu</div>
+        <div id="break-label" class="break-label">Teneffüs Saati</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div id="countdown-box" class="countdown-box hidden">
+        <div>
+          <div class="countdown-caption">Derse Kalan</div>
+          <div id="countdown-value" class="countdown-value">--:--</div>
+        </div>
+      </div>
+      <div id="clock-box" class="clock-box">
+        <div id="clock-time" class="clock-time">--:--:--</div>
+        <div id="clock-date" class="clock-date"></div>
+      </div>
+      <button id="dismiss-btn" class="dismiss-btn" type="button" title="Teneffüs panosunu kapat (Esc)">
+        ✕ Kapat
+      </button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div id="stage-blur-bg" class="stage-blur-bg"></div>
+    <div id="stage-media" class="stage-media hidden"></div>
+    <div id="empty-hero" class="empty-hero hidden">
+      <div id="hero-school" class="hero-school">ETAP MYS</div>
+      <div id="hero-label" class="hero-label">Teneffüs Saati</div>
+      <div id="hero-clock" class="hero-clock">--:--:--</div>
+      <div id="hero-countdown" class="hero-countdown hidden">⏳ Derse Kalan: <span id="hero-countdown-val">--:--</span></div>
+    </div>
+  </main>
+
+  <div id="slide-indicator" class="slide-indicator hidden"></div>
+
+  <footer id="ticker-bar" class="ticker-bar hidden">
+    <div class="ticker-badge">DUYURU</div>
+    <div class="ticker-viewport">
+      <div id="ticker-track" class="ticker-track"></div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const params = new URLSearchParams(window.location.search);
+      const isPreview = params.get("preview") === "1";
+      const stateEndpoint = isPreview ? "/api/signage/preview-state" : "/api/local/state";
+
+      const els = {
+        schoolName: document.getElementById("school-name"),
+        breakLabel: document.getElementById("break-label"),
+        countdownBox: document.getElementById("countdown-box"),
+        countdownValue: document.getElementById("countdown-value"),
+        clockBox: document.getElementById("clock-box"),
+        clockTime: document.getElementById("clock-time"),
+        clockDate: document.getElementById("clock-date"),
+        dismissBtn: document.getElementById("dismiss-btn"),
+        stageBlurBg: document.getElementById("stage-blur-bg"),
+        stageMedia: document.getElementById("stage-media"),
+        emptyHero: document.getElementById("empty-hero"),
+        heroSchool: document.getElementById("hero-school"),
+        heroLabel: document.getElementById("hero-label"),
+        heroClock: document.getElementById("hero-clock"),
+        heroCountdown: document.getElementById("hero-countdown"),
+        heroCountdownVal: document.getElementById("hero-countdown-val"),
+        slideIndicator: document.getElementById("slide-indicator"),
+        tickerBar: document.getElementById("ticker-bar"),
+        tickerTrack: document.getElementById("ticker-track"),
+      };
+
+      let currentState = null;
+      let playlist = [];
+      let playlistSignature = "";
+      let tickerSignature = "";
+      let currentIndex = 0;
+      let itemTimer = null;
+      let clockOffsetMs = 0;
+
+      const DAYS_TR = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"];
+      const MONTHS_TR = [
+        "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
+        "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"
+      ];
+
+      function pad2(n) {
+        return String(Math.max(0, Math.floor(n))).padStart(2, "0");
+      }
+
+      function nowMs() {
+        return Date.now() + clockOffsetMs;
+      }
+
+      function updateClockAndCountdown() {
+        const d = new Date(nowMs());
+        const timeStr = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+        const dateStr = `${d.getDate()} ${MONTHS_TR[d.getMonth()]} ${d.getFullYear()} ${DAYS_TR[d.getDay()]}`;
+
+        els.clockTime.textContent = timeStr;
+        els.clockDate.textContent = dateStr;
+        els.heroClock.textContent = timeStr;
+
+        const showCountdown = currentState ? currentState.show_countdown !== false : true;
+        const endsAt = currentState && currentState.ends_at_ms ? Number(currentState.ends_at_ms) : 0;
+
+        if (showCountdown && endsAt > 0) {
+          const remSec = Math.max(0, Math.ceil((endsAt - nowMs()) / 1000));
+          const mins = Math.floor(remSec / 60);
+          const secs = remSec % 60;
+          const formatted = `${pad2(mins)}:${pad2(secs)}`;
+          els.countdownValue.textContent = formatted;
+          els.heroCountdownVal.textContent = formatted;
+          els.countdownBox.classList.remove("hidden");
+          els.heroCountdown.classList.remove("hidden");
+          if (remSec <= 60) {
+            els.countdownBox.classList.add("ending");
+          } else {
+            els.countdownBox.classList.remove("ending");
+          }
+        } else {
+          els.countdownBox.classList.add("hidden");
+          els.heroCountdown.classList.add("hidden");
+        }
+      }
+
+      function clearItemTimer() {
+        if (itemTimer) {
+          clearTimeout(itemTimer);
+          itemTimer = null;
+        }
+      }
+
+      function scheduleNext(delayMs) {
+        clearItemTimer();
+        itemTimer = setTimeout(() => {
+          if (playlist.length > 0) {
+            currentIndex = (currentIndex + 1) % playlist.length;
+            renderCurrentItem();
+          }
+        }, Math.max(1500, delayMs));
+      }
+
+      function renderCurrentItem() {
+        clearItemTimer();
+        if (!playlist.length) {
+          els.stageMedia.innerHTML = "";
+          els.stageMedia.classList.add("hidden");
+          els.stageBlurBg.classList.remove("visible");
+          els.slideIndicator.classList.add("hidden");
+          els.emptyHero.classList.remove("hidden");
+          return;
+        }
+
+        els.emptyHero.classList.add("hidden");
+        els.stageMedia.classList.remove("hidden");
+
+        if (currentIndex >= playlist.length) currentIndex = 0;
+        const item = playlist[currentIndex];
+        const durationMs = Math.max(3, Number(item.duration_secs) || 10) * 1000;
+
+        if (item.indicator) {
+          els.slideIndicator.textContent = item.indicator;
+          els.slideIndicator.classList.remove("hidden");
+        } else if (playlist.length > 1) {
+          els.slideIndicator.textContent = `${currentIndex + 1} / ${playlist.length}`;
+          els.slideIndicator.classList.remove("hidden");
+        } else {
+          els.slideIndicator.classList.add("hidden");
+        }
+
+        els.stageMedia.innerHTML = "";
+
+        if (item.kind === "video") {
+          els.stageBlurBg.classList.remove("visible");
+          const video = document.createElement("video");
+          video.src = item.url;
+          video.autoplay = true;
+          video.playsInline = true;
+          video.muted = currentState ? currentState.video_muted !== false : true;
+          video.controls = false;
+          video.addEventListener("loadeddata", () => video.classList.add("visible"));
+          video.addEventListener("ended", () => {
+            if (playlist.length === 1) {
+              video.currentTime = 0;
+              video.play().catch(() => {});
+            } else {
+              currentIndex = (currentIndex + 1) % playlist.length;
+              renderCurrentItem();
+            }
+          });
+          video.addEventListener("error", () => scheduleNext(3000));
+          els.stageMedia.appendChild(video);
+          video.play().catch(() => {
+            video.muted = true;
+            video.play().catch(() => scheduleNext(4000));
+          });
+        } else {
+          const img = document.createElement("img");
+          img.alt = item.title || "Pano görseli";
+          img.onload = () => {
+            img.classList.add("visible");
+            els.stageBlurBg.style.backgroundImage = `url("${item.url}")`;
+            els.stageBlurBg.classList.add("visible");
+          };
+          img.onerror = () => scheduleNext(2500);
+          img.src = item.url;
+          els.stageMedia.appendChild(img);
+          if (playlist.length > 1) {
+            scheduleNext(durationMs);
+          }
+        }
+      }
+
+      function applyState(data) {
+        currentState = data;
+        if (typeof data.server_now_ms === "number" && data.server_now_ms > 0) {
+          clockOffsetMs = data.server_now_ms - Date.now();
+        }
+
+        document.body.classList.toggle("theme-light", data.theme === "light");
+        els.clockBox.classList.toggle("hidden", data.show_clock === false);
+        els.dismissBtn.classList.toggle("hidden", data.allow_teacher_dismiss === false);
+
+        const school = (data.school_name || "").trim() || "ETAP MYS";
+        const label = (data.break_label || "").trim() || "Teneffüs Saati";
+        els.schoolName.textContent = school;
+        els.breakLabel.textContent = `🔔 ${label}`;
+        els.heroSchool.textContent = school;
+        els.heroLabel.textContent = `🔔 ${label}`;
+
+        // Kayan duyuru bandı
+        const tickers = Array.isArray(data.tickers) ? data.tickers.filter(Boolean) : [];
+        const speed = data.ticker_speed || "normal";
+        const newTickerSig = JSON.stringify({ tickers, speed });
+        if (newTickerSig !== tickerSignature) {
+          tickerSignature = newTickerSig;
+          if (tickers.length > 0) {
+            const joined = tickers.join("   ★   ");
+            els.tickerTrack.textContent = joined;
+            const pxPerSec = speed === "slow" ? 75 : speed === "fast" ? 165 : 115;
+            const approxWidth = Math.max(800, joined.length * 14 + window.innerWidth);
+            const durSec = Math.max(12, Math.round(approxWidth / pxPerSec));
+            els.tickerTrack.style.animationDuration = `${durSec}s`;
+            els.tickerBar.classList.remove("hidden");
+            document.body.classList.remove("no-ticker");
+          } else {
+            els.tickerBar.classList.add("hidden");
+            document.body.classList.add("no-ticker");
+          }
+        }
+
+        // Oynatma listesi
+        const nextItems = Array.isArray(data.items) ? data.items : [];
+        const nextSig = JSON.stringify(nextItems.map(i => [i.url, i.kind, i.duration_secs, i.indicator]));
+        if (nextSig !== playlistSignature) {
+          playlistSignature = nextSig;
+          playlist = nextItems;
+          currentIndex = 0;
+          renderCurrentItem();
+        }
+
+        updateClockAndCountdown();
+      }
+
+      async function fetchState() {
+        try {
+          const resp = await fetch(stateEndpoint, { cache: "no-store" });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          applyState(data);
+        } catch (_err) {
+          // Yerel sunucu geçici meşgulse sonraki döngüde tekrar dene
+        }
+      }
+
+      async function handleDismiss() {
+        if (currentState && currentState.allow_teacher_dismiss === false) return;
+        if (isPreview) {
+          window.close();
+          return;
+        }
+        try {
+          await fetch("/api/local/dismiss", { method: "POST" });
+        } catch (_err) {}
+        window.close();
+      }
+
+      els.dismissBtn.addEventListener("click", handleDismiss);
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") handleDismiss();
+      });
+
+      fetchState();
+      setInterval(fetchState, 5000);
+      setInterval(updateClockAndCountdown, 500);
+    })();
+  </script>
+</body>
+</html>

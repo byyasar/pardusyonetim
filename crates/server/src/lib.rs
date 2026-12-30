@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod media;
 pub mod screenshot;
+pub mod signage;
 pub mod state;
 pub mod static_files;
 pub mod updates;
@@ -105,11 +106,80 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/agent/files/{transfer_id}",
             get(media::download_desktop_file),
         )
+        .route("/signage-player.html", get(signage::signage_player_page))
+        .route("/api/signage/capabilities", get(signage::get_capabilities))
+        .route("/api/signage/overview", get(signage::get_overview))
+        .route("/api/signage/preview-state", get(signage::get_preview_state))
+        .route(
+            "/api/signage/settings",
+            get(signage::get_settings).put(signage::update_settings),
+        )
+        .route("/api/signage/break/manual", post(signage::set_manual_break))
+        .route(
+            "/api/signage/lockscreen",
+            get(signage::list_lockscreen_posters).post(signage::upload_lockscreen_poster),
+        )
+        .route(
+            "/api/signage/lockscreen/{id}",
+            patch(signage::update_lockscreen_poster).delete(signage::delete_lockscreen_poster),
+        )
+        .route(
+            "/api/signage/lockscreen/{id}/preview",
+            get(signage::preview_lockscreen_poster),
+        )
+        .route(
+            "/api/agent/signage/lockscreen/{id}",
+            get(signage::agent_download_lockscreen),
+        )
+        .route(
+            "/api/signage/schedules",
+            get(signage::list_schedules).post(signage::create_schedule),
+        )
+        .route(
+            "/api/signage/schedules/seed-default",
+            post(signage::seed_default_schedules),
+        )
+        .route(
+            "/api/signage/schedules/{id}",
+            patch(signage::update_schedule).delete(signage::delete_schedule),
+        )
+        .route(
+            "/api/signage/media",
+            get(signage::list_break_media).post(signage::upload_break_media),
+        )
+        .route(
+            "/api/signage/media/{id}",
+            patch(signage::update_break_media).delete(signage::delete_break_media),
+        )
+        .route(
+            "/api/signage/media/{id}/preview",
+            get(signage::preview_break_media),
+        )
+        .route(
+            "/api/signage/media/{id}/slide/{index}/preview",
+            get(signage::preview_break_media_slide),
+        )
+        .route(
+            "/api/agent/signage/media/{id}",
+            get(signage::agent_download_media),
+        )
+        .route(
+            "/api/agent/signage/media/{id}/slide/{index}",
+            get(signage::agent_download_media_slide),
+        )
+        .route(
+            "/api/signage/tickers",
+            get(signage::list_tickers).post(signage::create_ticker),
+        )
+        .route(
+            "/api/signage/tickers/{id}",
+            patch(signage::update_ticker).delete(signage::delete_ticker),
+        )
         .route("/ws/agent", get(ws::ws_agent_handler))
         .route("/ws/ui", get(ws::ws_ui_handler))
         .route("/ws/voice", get(voice::ws_voice_handler))
         .fallback(static_files::static_handler)
-        .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(250 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

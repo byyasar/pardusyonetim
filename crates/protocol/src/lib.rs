@@ -17,6 +17,10 @@ pub const TIMEOUT_REPLY_SECS: u32 = 300;
 /// Varsayılan hızlı cevap seçenekleri.
 pub const DEFAULT_QUICK_REPLIES: &[&str] =
     &["Tamam", "Geliyorum", "Ders bitince", "Müsait değilim"];
+/// Kayan duyuru bandı metin karakter sınırı.
+pub const MAX_TICKER_CHARS: usize = 300;
+/// Hem sunucu canlı önizlemesi hem de ajan kiosk oynatıcısı tarafından paylaşılan tam ekran pano HTML'i.
+pub const SIGNAGE_PLAYER_HTML: &str = include_str!("../assets/signage_player.html");
 
 /// Protokol doğrulama ve ayrıştırma hataları.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -179,6 +183,13 @@ pub enum AgentToServer {
         saved_path: Option<String>,
         error: Option<String>,
     },
+    SignageStatus {
+        lockscreen_active_id: Option<String>,
+        lockscreen_error: Option<String>,
+        break_board_active: bool,
+        break_board_error: Option<String>,
+        last_sync_at: String,
+    },
 }
 
 /// Merkezi sunucudan tahta ajanına gönderilen WebSocket mesajları.
@@ -223,6 +234,7 @@ pub enum ServerToAgent {
         max_width: u32,
         quality: u8,
     },
+    SignageSync(Box<BoardSignageConfig>),
     Ping,
 }
 
@@ -292,6 +304,271 @@ pub struct ScreenshotMeta {
     pub error: Option<String>,
 }
 
+// ============================================================================
+// Duyuru Panosu (Kilit Ekranı) & Teneffüs Panosu Veri Modelleri
+// ============================================================================
+
+/// Pano içeriklerinin hedef tahta kapsamı (`all`, `group`, `board`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetType {
+    #[default]
+    All,
+    Group,
+    Board,
+}
+
+impl TargetType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TargetType::All => "all",
+            TargetType::Group => "group",
+            TargetType::Board => "board",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "group" => TargetType::Group,
+            "board" => TargetType::Board,
+            _ => TargetType::All,
+        }
+    }
+}
+
+/// Hedef kapsamının belirli bir tahta ve grubuyla eşleşip eşleşmediğini kontrol eder.
+pub fn target_matches_board(
+    target_type: &TargetType,
+    target_id: Option<&str>,
+    board_id: &str,
+    board_group_id: Option<&str>,
+) -> bool {
+    match target_type {
+        TargetType::All => true,
+        TargetType::Group => match (target_id, board_group_id) {
+            (Some(tid), Some(gid)) => tid == gid,
+            _ => false,
+        },
+        TargetType::Board => target_id == Some(board_id),
+    }
+}
+
+/// Kilit ekranına tarih aralıklı basılacak duyuru görseli.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockscreenPoster {
+    pub id: String,
+    pub title: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub sha256: String,
+    pub download_path: String,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub priority: i32,
+    pub target_type: TargetType,
+    pub target_id: Option<String>,
+    pub enabled: bool,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+/// Teneffüs / zil programı zaman dilimi (`days_mask`: Pzt=1, Sal=2, Çar=4, Per=8, Cum=16, Cmt=32, Paz=64).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakScheduleSlot {
+    pub id: String,
+    pub label: String,
+    pub days_mask: u8,
+    pub start_time: String,
+    pub end_time: String,
+    pub target_type: TargetType,
+    pub target_id: Option<String>,
+    pub enabled: bool,
+    pub created_at: String,
+}
+
+/// Teneffüs panosunda oynatılacak medya türü.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakMediaType {
+    Image,
+    Video,
+    Presentation,
+}
+
+impl BreakMediaType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BreakMediaType::Image => "image",
+            BreakMediaType::Video => "video",
+            BreakMediaType::Presentation => "presentation",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "video" => BreakMediaType::Video,
+            "presentation" => BreakMediaType::Presentation,
+            _ => BreakMediaType::Image,
+        }
+    }
+}
+
+/// Sunumlardan (PDF/PPTX/ODP) sunucu tarafında üretilen tek bir slayt görseli.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlideAsset {
+    pub index: u32,
+    pub download_path: String,
+    pub sha256: String,
+}
+
+/// Teneffüs panosunda gösterilecek medya öğesi (resim, video veya sunum).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakMediaItem {
+    pub id: String,
+    pub title: String,
+    pub media_type: BreakMediaType,
+    pub file_name: String,
+    pub mime_type: String,
+    pub sha256: String,
+    pub download_path: String,
+    pub duration_secs: u32,
+    pub slide_count: u32,
+    #[serde(default)]
+    pub slides: Vec<SlideAsset>,
+    pub sort_order: i32,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub target_type: TargetType,
+    pub target_id: Option<String>,
+    pub enabled: bool,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+/// Teneffüs panosu alt şeridindeki kayan duyuru öğesi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TickerItem {
+    pub id: String,
+    pub text: String,
+    pub priority: i32,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub target_type: TargetType,
+    pub target_id: Option<String>,
+    pub enabled: bool,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+/// Genel Duyuru & Teneffüs Panosu ayarları.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignageSettings {
+    #[serde(default = "default_school_name")]
+    pub school_name: String,
+    #[serde(default = "default_ticker_speed")]
+    pub ticker_speed: String,
+    #[serde(default = "default_true")]
+    pub video_muted: bool,
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    #[serde(default = "default_true")]
+    pub show_countdown: bool,
+    #[serde(default = "default_true")]
+    pub allow_teacher_dismiss: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_true")]
+    pub lockscreen_enabled: bool,
+    #[serde(default = "default_true")]
+    pub break_board_enabled: bool,
+}
+
+fn default_school_name() -> String {
+    "ETAP Akıllı Tahta Panosu".to_string()
+}
+fn default_ticker_speed() -> String {
+    "normal".to_string()
+}
+fn default_theme() -> String {
+    "dark".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+
+impl Default for SignageSettings {
+    fn default() -> Self {
+        Self {
+            school_name: default_school_name(),
+            ticker_speed: default_ticker_speed(),
+            video_muted: true,
+            show_clock: true,
+            show_countdown: true,
+            allow_teacher_dismiss: true,
+            theme: default_theme(),
+            lockscreen_enabled: true,
+            break_board_enabled: true,
+        }
+    }
+}
+
+/// Yöneticinin teneffüs panosunu manuel olarak başlatıp durdurması için geçici komut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManualBreakOverride {
+    pub active: bool,
+    pub label: String,
+    pub ends_at_utc: String,
+    pub target_type: TargetType,
+    pub target_id: Option<String>,
+}
+
+/// Sunucunun bir tahtaya gönderdiği tam pano & teneffüs yapılandırma paketi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSignageConfig {
+    pub server_time_utc: String,
+    pub server_tz_offset_secs: i32,
+    pub settings: SignageSettings,
+    pub lockscreen_posters: Vec<LockscreenPoster>,
+    pub break_schedules: Vec<BreakScheduleSlot>,
+    pub break_media: Vec<BreakMediaItem>,
+    pub tickers: Vec<TickerItem>,
+    pub manual_override: Option<ManualBreakOverride>,
+}
+
+/// Sunucuda kurulu sunum dönüştürücü araçlarının durumu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignageCapabilities {
+    pub pdf_converter: Option<String>,
+    pub office_converter: Option<String>,
+}
+
+/// Bir tahtanın son bildirdiği kilit ekranı ve teneffüs panosu çalışma durumu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignageBoardStatus {
+    pub board_id: String,
+    pub board_name: String,
+    pub lockscreen_active_id: Option<String>,
+    pub lockscreen_error: Option<String>,
+    pub break_board_active: bool,
+    pub break_board_error: Option<String>,
+    pub last_sync_at: String,
+}
+
+/// `"HH:MM"` saat dizesini gün içi dakika değerine (`0..=1439`) ayrıştırır.
+pub fn parse_hhmm_to_minutes(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    let (h_str, m_str) = trimmed.split_once(':')?;
+    if h_str.len() != 2 || m_str.len() != 2 {
+        return None;
+    }
+    let h = h_str.parse::<u32>().ok()?;
+    let m = m_str.parse::<u32>().ok()?;
+    if h >= 24 || m >= 60 {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
 /// Yönetici Web UI istemcilerine `/ws/ui` üzerinden yayınlanan canlı olaylar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -304,6 +581,8 @@ pub enum UiEvent {
     FileTransferUpdated(FileTransferStatus),
     GroupsUpdated(Vec<BoardGroup>),
     ScreenshotUpdated(ScreenshotMeta),
+    SignageUpdated,
+    SignageBoardStatusUpdated(SignageBoardStatus),
 }
 
 /// Web paneli cihaz listesi ve API yanıtlarında kullanılan tahta özeti.
@@ -783,5 +1062,59 @@ mod tests {
             serde_json::from_str::<AgentToServer>(&ft_json).unwrap(),
             ft_res
         );
+    }
+
+    #[test]
+    fn test_signage_protocol_helpers_and_roundtrip() {
+        assert_eq!(parse_hhmm_to_minutes("08:30"), Some(510));
+        assert_eq!(parse_hhmm_to_minutes("23:59"), Some(1439));
+        assert_eq!(parse_hhmm_to_minutes("24:00"), None);
+        assert_eq!(parse_hhmm_to_minutes("8:30"), None);
+        assert!(SIGNAGE_PLAYER_HTML.contains("Teneffüs Panosu"));
+
+        assert!(target_matches_board(&TargetType::All, None, "b1", None));
+        assert!(target_matches_board(
+            &TargetType::Group,
+            Some("g1"),
+            "b1",
+            Some("g1")
+        ));
+        assert!(!target_matches_board(
+            &TargetType::Group,
+            Some("g1"),
+            "b1",
+            Some("g2")
+        ));
+        assert!(target_matches_board(
+            &TargetType::Board,
+            Some("b1"),
+            "b1",
+            None
+        ));
+
+        let cfg = BoardSignageConfig {
+            server_time_utc: "2026-12-30T10:00:00Z".to_string(),
+            server_tz_offset_secs: 10800,
+            settings: SignageSettings::default(),
+            lockscreen_posters: vec![],
+            break_schedules: vec![BreakScheduleSlot {
+                id: "s1".to_string(),
+                label: "1. Teneffüs".to_string(),
+                days_mask: 31,
+                start_time: "09:10".to_string(),
+                end_time: "09:20".to_string(),
+                target_type: TargetType::All,
+                target_id: None,
+                enabled: true,
+                created_at: "2026-12-30T08:00:00Z".to_string(),
+            }],
+            break_media: vec![],
+            tickers: vec![],
+            manual_override: None,
+        };
+
+        let sync = ServerToAgent::SignageSync(Box::new(cfg));
+        let json = serde_json::to_string(&sync).unwrap();
+        assert_eq!(serde_json::from_str::<ServerToAgent>(&json).unwrap(), sync);
     }
 }
