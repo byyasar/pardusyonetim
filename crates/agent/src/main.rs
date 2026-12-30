@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 //! ETAP MYS tahta ajanı ikili giriş noktası.
 
 use agent::config::AgentConfig;

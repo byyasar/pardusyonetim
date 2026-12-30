@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 //! ETAP MYS dokunmatik bildirim penceresi (`eframe`/`egui`).
 //!
 //! `stdin` üzerinden tek bir `PopupInput` JSON nesnesi okur, ekran ortasında

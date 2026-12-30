@@ -229,8 +229,12 @@ fn apply_windows_zip_update(zip_path: &Path) -> Result<(), String> {
     std::fs::write(&script_path, script)
         .map_err(|e| format!("Güncelleme betiği yazılamadı: {e}"))?;
 
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     std::process::Command::new("cmd")
-        .args(["/C", "start", "", "/MIN", &script_path.to_string_lossy()])
+        .args(["/C", &script_path.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Güncelleme betiği başlatılamadı: {e}"))?;
 
