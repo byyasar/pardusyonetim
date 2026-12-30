@@ -784,6 +784,7 @@ fn find_linux_browser() -> Option<(String, bool)> {
 
 #[cfg(target_os = "linux")]
 fn spawn_kiosk_browser(url: &str, session: &SessionInfo) -> Result<Child, String> {
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -793,6 +794,10 @@ fn spawn_kiosk_browser(url: &str, session: &SessionInfo) -> Result<Child, String
     let uid_tag = session.uid.unwrap_or(0);
     let profile_dir = format!("/tmp/etap-mys-kiosk-{uid_tag}");
     let _ = std::fs::create_dir_all(&profile_dir);
+    let _ = std::fs::set_permissions(&profile_dir, std::fs::Permissions::from_mode(0o700));
+    if session.uid.is_some() || session.gid.is_some() {
+        let _ = std::os::unix::fs::chown(&profile_dir, session.uid, session.gid);
+    }
 
     let mut cmd = Command::new(&browser);
     cmd.stdin(Stdio::null())
@@ -813,6 +818,11 @@ fn spawn_kiosk_browser(url: &str, session: &SessionInfo) -> Result<Child, String
         cmd.args(["--kiosk", "--new-instance", "--profile", &profile_dir, url]);
     }
 
+    let runtime_dir = session
+        .xdg_runtime_dir
+        .clone()
+        .or_else(|| session.uid.map(|u| format!("/run/user/{u}")));
+
     if let Some(ref d) = session.display {
         cmd.env("DISPLAY", d);
     } else {
@@ -821,11 +831,18 @@ fn spawn_kiosk_browser(url: &str, session: &SessionInfo) -> Result<Child, String
     if let Some(ref xa) = session.xauthority {
         cmd.env("XAUTHORITY", xa);
     }
-    if let Some(ref xdg) = session.xdg_runtime_dir {
+    if let Some(ref xdg) = runtime_dir {
         cmd.env("XDG_RUNTIME_DIR", xdg);
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={xdg}/bus"));
+        if Path::new(&format!("{xdg}/wayland-0")).exists() {
+            cmd.env("WAYLAND_DISPLAY", "wayland-0");
+        }
     }
     if let Some(ref home) = session.home_dir {
         cmd.env("HOME", home);
+    }
+    if let Some(ref user) = session.active_user {
+        cmd.env("USER", user);
     }
     if let (Some(uid), Some(gid)) = (session.uid, session.gid) {
         cmd.uid(uid).gid(gid);

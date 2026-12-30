@@ -5,6 +5,15 @@
   const MAX_QUICK_REPLIES = 6;
   const MAX_QUICK_REPLY_CHARS = 40;
 
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   const STATUS_LABELS = {
     Pending: "Bekleniyor",
     Unreachable: "Ulaşılamadı",

@@ -292,6 +292,9 @@ impl LockscreenManager {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            if let Some(parent) = self.cache_dir.parent() {
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755));
+            }
             let _ = std::fs::set_permissions(&self.cache_dir, std::fs::Permissions::from_mode(0o755));
             let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644));
         }
@@ -307,6 +310,68 @@ impl Default for LockscreenManager {
 }
 
 #[cfg(target_os = "linux")]
+fn run_user_cmd_output(
+    program: &str,
+    args: &[&str],
+    session: &SessionInfo,
+) -> Option<std::process::Output> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    let (uid, gid) = (session.uid?, session.gid?);
+    let runtime_dir = session
+        .xdg_runtime_dir
+        .clone()
+        .unwrap_or_else(|| format!("/run/user/{uid}"));
+    let bus = format!("unix:path={runtime_dir}/bus");
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .env("DISPLAY", session.display.as_deref().unwrap_or(":0"))
+        .uid(uid)
+        .gid(gid);
+    if let Some(ref home) = session.home_dir {
+        cmd.env("HOME", home);
+    }
+    if let Some(ref user) = session.active_user {
+        cmd.env("USER", user);
+    }
+    if let Some(ref xa) = session.xauthority {
+        cmd.env("XAUTHORITY", xa);
+    }
+    cmd.output().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn backup_original_gsettings_once(cache_dir: &Path, session: &SessionInfo) {
+    let backup_path = cache_dir.join("original_gsettings.json");
+    if backup_path.exists() {
+        return;
+    }
+    let mut map = serde_json::Map::new();
+    for (schema, key) in [
+        ("org.gnome.desktop.background", "picture-uri"),
+        ("org.gnome.desktop.background", "picture-uri-dark"),
+        ("org.gnome.desktop.screensaver", "picture-uri"),
+        ("org.gnome.desktop.screensaver", "picture-uri-dark"),
+    ] {
+        if let Some(out) = run_user_cmd_output("gsettings", &["get", schema, key], session) {
+            if out.status.success() {
+                let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !val.is_empty() {
+                    map.insert(format!("{schema}::{key}"), serde_json::Value::String(val));
+                }
+            }
+        }
+    }
+    if !map.is_empty() {
+        let _ = std::fs::write(backup_path, serde_json::Value::Object(map).to_string());
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn apply_platform_lockscreen(image_path: &Path, session: &SessionInfo) -> Result<(), String> {
     use std::process::Command;
 
@@ -314,12 +379,21 @@ fn apply_platform_lockscreen(image_path: &Path, session: &SessionInfo) -> Result
     let file_uri = format!("file://{path_str}");
     let mut applied_any = false;
 
-    // 1. Sistem geneli dconf kuralı (GNOME / Pardus ETAP 23 root servisinde tüm kullanıcılar için geçerli)
+    if let Some(cache_dir) = image_path.parent() {
+        backup_original_gsettings_once(cache_dir, session);
+    }
+
+    // 1. Sistem geneli dconf profili ve kuralı (GNOME 43+ / Pardus ETAP 23.5 kilit + arka plan)
+    let dconf_profile_dir = Path::new("/etc/dconf/profile");
+    let dconf_profile_user = dconf_profile_dir.join("user");
+    if !dconf_profile_user.exists() && std::fs::create_dir_all(dconf_profile_dir).is_ok() {
+        let _ = std::fs::write(&dconf_profile_user, "user-db:user\nsystem-db:local\n");
+    }
     let dconf_dir = Path::new("/etc/dconf/db/local.d");
     if dconf_dir.exists() || std::fs::create_dir_all(dconf_dir).is_ok() {
         let conf_path = dconf_dir.join("99-etap-mys-lockscreen");
         let content = format!(
-            "[org/gnome/desktop/screensaver]\npicture-uri='{file_uri}'\npicture-uri-dark='{file_uri}'\npicture-options='zoom'\n"
+            "[org/gnome/desktop/screensaver]\npicture-uri='{file_uri}'\npicture-uri-dark='{file_uri}'\npicture-options='zoom'\n\n[org/gnome/desktop/background]\npicture-uri='{file_uri}'\npicture-uri-dark='{file_uri}'\npicture-options='zoom'\n"
         );
         if std::fs::write(&conf_path, content).is_ok() {
             let _ = Command::new("dconf").arg("update").status();
@@ -337,41 +411,48 @@ fn apply_platform_lockscreen(image_path: &Path, session: &SessionInfo) -> Result
         }
     }
 
-    // 3. Aktif kullanıcı oturumunda anlık gsettings (GNOME / Cinnamon)
-    if let (Some(uid), Some(gid)) = (session.uid, session.gid) {
-        let bus = session
-            .xdg_runtime_dir
-            .as_deref()
-            .map(|d| format!("unix:path={d}/bus"))
-            .unwrap_or_else(|| format!("unix:path=/run/user/{uid}/bus"));
+    // 3. Aktif kullanıcı oturumunda anlık gsettings (GNOME 43+ background+screensaver / Cinnamon)
+    for (schema, key, val) in [
+        ("org.gnome.desktop.background", "picture-uri", file_uri.as_str()),
+        ("org.gnome.desktop.background", "picture-uri-dark", file_uri.as_str()),
+        ("org.gnome.desktop.background", "picture-options", "zoom"),
+        ("org.gnome.desktop.screensaver", "picture-uri", file_uri.as_str()),
+        ("org.gnome.desktop.screensaver", "picture-uri-dark", file_uri.as_str()),
+        ("org.gnome.desktop.screensaver", "picture-options", "zoom"),
+        ("org.cinnamon.desktop.screensaver", "picture-uri", file_uri.as_str()),
+    ] {
+        if let Some(out) = run_user_cmd_output("gsettings", &["set", schema, key, val], session) {
+            if out.status.success() {
+                applied_any = true;
+            }
+        }
+    }
 
-        for (schema, key, val) in [
-            ("org.gnome.desktop.screensaver", "picture-uri", file_uri.as_str()),
-            ("org.gnome.desktop.screensaver", "picture-uri-dark", file_uri.as_str()),
-            ("org.gnome.desktop.screensaver", "picture-options", "zoom"),
-            ("org.cinnamon.desktop.screensaver", "picture-uri", file_uri.as_str()),
-        ] {
-            use std::os::unix::process::CommandExt;
-            let mut cmd = Command::new("gsettings");
-            cmd.args(["set", schema, key, val])
-                .env("DBUS_SESSION_BUS_ADDRESS", &bus)
-                .uid(uid)
-                .gid(gid);
-            if let Some(ref home) = session.home_dir {
-                cmd.env("HOME", home);
-            }
-            if let Ok(st) = cmd.status() {
-                if st.success() {
-                    applied_any = true;
-                }
-            }
+    // 4. XFCE screensaver varsa (Pardus XFCE)
+    if let Some(out) = run_user_cmd_output(
+        "xfconf-query",
+        &[
+            "-c",
+            "xfce4-screensaver",
+            "-p",
+            "/lock/background-image",
+            "--create",
+            "-t",
+            "string",
+            "-s",
+            &path_str,
+        ],
+        session,
+    ) {
+        if out.status.success() {
+            applied_any = true;
         }
     }
 
     if applied_any {
         Ok(())
     } else {
-        Err("Pardus/Linux kilit ekranı arka ucu (dconf/gsettings/lightdm) uygulanamadı.".to_string())
+        Err("Pardus/Linux kilit ekranı arka ucu (dconf/gsettings/lightdm/xfconf) uygulanamadı.".to_string())
     }
 }
 
@@ -390,26 +471,25 @@ fn restore_platform_lockscreen(session: &SessionInfo) -> Result<(), String> {
         let _ = std::fs::remove_file(lightdm_file);
     }
 
-    if let (Some(uid), Some(gid)) = (session.uid, session.gid) {
-        let bus = session
-            .xdg_runtime_dir
-            .as_deref()
-            .map(|d| format!("unix:path={d}/bus"))
-            .unwrap_or_else(|| format!("unix:path=/run/user/{uid}/bus"));
+    let backup_path = lockscreen_cache_dir().join("original_gsettings.json");
+    if let Ok(raw) = std::fs::read_to_string(&backup_path) {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw) {
+            for (k, v) in map {
+                if let (Some((schema, key)), Some(val)) = (k.split_once("::"), v.as_str()) {
+                    let clean_val = val.trim_matches('\'');
+                    let _ = run_user_cmd_output("gsettings", &["set", schema, key, clean_val], session);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&backup_path);
+    } else {
         for (schema, key) in [
+            ("org.gnome.desktop.background", "picture-uri"),
+            ("org.gnome.desktop.background", "picture-uri-dark"),
             ("org.gnome.desktop.screensaver", "picture-uri"),
             ("org.gnome.desktop.screensaver", "picture-uri-dark"),
         ] {
-            use std::os::unix::process::CommandExt;
-            let mut cmd = Command::new("gsettings");
-            cmd.args(["reset", schema, key])
-                .env("DBUS_SESSION_BUS_ADDRESS", &bus)
-                .uid(uid)
-                .gid(gid);
-            if let Some(ref home) = session.home_dir {
-                cmd.env("HOME", home);
-            }
-            let _ = cmd.status();
+            let _ = run_user_cmd_output("gsettings", &["reset", schema, key], session);
         }
     }
     Ok(())
