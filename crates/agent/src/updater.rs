@@ -252,9 +252,46 @@ async fn apply_linux_deb_update(deb_path: &Path) -> Result<(), String> {
         return Err("Linux güncelleme paketi .deb formatında olmalıdır".to_string());
     }
 
-    info!(path = %deb_path.display(), "Pardus/Debian .deb paketi kuruluyor");
+    let deb_str = deb_path.to_string_lossy().to_string();
+    info!(path = %deb_str, "Pardus/Debian .deb paketi kuruluyor");
+
+    // Güncelleme sırasında postinst `systemctl restart etap-mys-agent.service` çağırdığında
+    // apt-get/dpkg sürecinin ajan cgroup'u ile birlikte öldürülmemesi için ayrı bir systemd
+    // geçici servisinde (transient unit) çalıştır.
+    let unit_name = format!("etap-mys-ota-{}", uuid::Uuid::new_v4().simple());
+    let shell_script = "dpkg --configure -a >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades \"$1\"";
+
+    if let Ok(output) = tokio::process::Command::new("systemd-run")
+        .args([
+            "--no-block",
+            "--collect",
+            &format!("--unit={unit_name}"),
+            "/bin/sh",
+            "-c",
+            shell_script,
+            "etap-mys-ota",
+            &deb_str,
+        ])
+        .output()
+        .await
+    {
+        if output.status.success() {
+            info!(unit = %unit_name, "OTA kurulum görevi ayrı systemd biriminde başlatıldı");
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        tracing::warn!(stderr = %stderr, "systemd-run başarısız, doğrudan apt-get deneniyor");
+    }
+
+    let _ = tokio::process::Command::new("dpkg")
+        .args(["--configure", "-a"])
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .output()
+        .await;
+
     let output = tokio::process::Command::new("apt-get")
-        .args(["install", "-y", &deb_path.to_string_lossy()])
+        .args(["install", "-y", "--allow-downgrades", &deb_str])
+        .env("DEBIAN_FRONTEND", "noninteractive")
         .output()
         .await
         .map_err(|e| format!("apt-get çalıştırılamadı: {e}"))?;

@@ -42,7 +42,7 @@ case "${1:-}" in
         echo "=================================================================="
         echo ""
       else
-        systemctl restart etap-mys-agent.service || true
+        systemctl restart --no-block etap-mys-agent.service || true
       fi
     fi
     ;;
