@@ -1270,6 +1270,142 @@ textarea {
   gap: 8px;
 }
 
+/* Ses Kaydı ve Masaüstüne Dosya Gönder */
+.voice-recording-box {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rec-controls-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.rec-name-input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.rec-preview-area {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+
+.rec-audio-player {
+  height: 36px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.rec-preview-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.rec-history-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rec-history-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rec-history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rec-history-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.file-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.file-picker-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.file-input {
+  width: 100%;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.file-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.file-results-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.file-results-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.file-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  font-size: 12.5px;
+}
+
 /* Duyarlı yerleşim */
 @media (max-width: 1120px) {
   .workspace {

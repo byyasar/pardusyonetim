@@ -11,7 +11,7 @@ use std::io::Read;
 #[cfg(target_os = "linux")]
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
@@ -213,9 +213,8 @@ pub fn run_audio_player_from_stdin(sample_rate: u32, channels: u16, chime: bool)
                 }
                 if !slice.is_empty() {
                     let samples = pcm16_le_to_f32(&slice);
-                    match tx.try_send(samples) {
-                        Ok(()) | Err(TrySendError::Full(_)) => {}
-                        Err(TrySendError::Disconnected(_)) => break,
+                    if tx.send(samples).is_err() {
+                        break;
                     }
                 }
             }
@@ -335,6 +334,87 @@ impl VoicePlayer {
             *guard = Some(ActivePlayback {
                 session_id,
                 backend,
+            });
+        }
+    }
+
+    /// İndirilen tam bir PCM16 ses kaydını arka planda çalar (varsa mevcut yayını keser).
+    pub fn play_pcm_clip(
+        &self,
+        clip_id: String,
+        sample_rate: u32,
+        channels: u16,
+        chime: bool,
+        pcm_bytes: Vec<u8>,
+        session: &SessionInfo,
+    ) {
+        self.stop_all();
+
+        let rate = sample_rate.clamp(8_000, 48_000);
+        let ch = channels.clamp(1, 2);
+
+        info!(
+            %clip_id,
+            sample_rate = rate,
+            channels = ch,
+            chime,
+            bytes = pcm_bytes.len(),
+            "Kayıtlı ses anonsu çalınıyor"
+        );
+
+        #[cfg(target_os = "linux")]
+        if let Some(mut backend) = spawn_linux_user_audio_player(rate, ch, chime, session) {
+            if let ActiveBackend::Subprocess { ref mut stdin, .. } = backend {
+                if let Some(mut pipe) = stdin.take() {
+                    std::thread::Builder::new()
+                        .name("etap-clip-writer".to_string())
+                        .spawn(move || {
+                            let _ = pipe.write_all(&pcm_bytes);
+                        })
+                        .ok();
+                }
+            }
+            if let Ok(mut guard) = self.active.lock() {
+                *guard = Some(ActivePlayback {
+                    session_id: clip_id,
+                    backend,
+                });
+            }
+            return;
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        let _ = session;
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_for_thread = Arc::clone(&stop_flag);
+        let (tx, _rx_unused) = mpsc::sync_channel::<Vec<f32>>(1);
+
+        let _ = std::thread::Builder::new()
+            .name("etap-agent-clip".to_string())
+            .spawn(move || {
+                let mut samples = if chime {
+                    generate_chime_samples(rate)
+                } else {
+                    Vec::new()
+                };
+                samples.extend(pcm16_le_to_f32(&pcm_bytes));
+
+                let (clip_tx, clip_rx) = mpsc::sync_channel::<Vec<f32>>(2);
+                let _ = clip_tx.send(samples);
+                drop(clip_tx);
+
+                if let Err(err) =
+                    play_stream_blocking(clip_rx, stop_for_thread, rate, ch, false)
+                {
+                    warn!("Kayıtlı ses çalınamadı: {err}");
+                }
+            });
+
+        if let Ok(mut guard) = self.active.lock() {
+            *guard = Some(ActivePlayback {
+                session_id: clip_id,
+                backend: ActiveBackend::InProcess { tx, stop_flag },
             });
         }
     }

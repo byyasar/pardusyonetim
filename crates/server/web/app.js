@@ -52,6 +52,19 @@
     voiceSource: null,
     voiceStartedAtMs: null,
     voiceTimerInterval: null,
+    recActive: false,
+    recStream: null,
+    recAudioCtx: null,
+    recSource: null,
+    recProcessor: null,
+    recChunks: [],
+    recStartedAtMs: null,
+    recTimerInterval: null,
+    recWavBlob: null,
+    recPreviewUrl: null,
+    recordings: [],
+    activeFileTransferId: null,
+    fileTransferResults: new Map(),
   };
 
   const dom = {
@@ -73,8 +86,10 @@
 
     tabBtnText: document.getElementById("tab-btn-text"),
     tabBtnVoice: document.getElementById("tab-btn-voice"),
+    tabBtnFile: document.getElementById("tab-btn-file"),
     textComposePane: document.getElementById("text-compose-pane"),
     voiceComposePane: document.getElementById("voice-compose-pane"),
+    fileComposePane: document.getElementById("file-compose-pane"),
     voiceStatusPill: document.getElementById("voice-status-pill"),
     voiceStatusLabel: document.getElementById("voice-status-label"),
     voiceTimer: document.getElementById("voice-timer"),
@@ -87,6 +102,27 @@
     voiceHint: document.getElementById("voice-hint"),
     voiceStartBtn: document.getElementById("voice-start-btn"),
     voiceStopBtn: document.getElementById("voice-stop-btn"),
+
+    recTimer: document.getElementById("rec-timer"),
+    recNameInput: document.getElementById("rec-name-input"),
+    recStartBtn: document.getElementById("rec-start-btn"),
+    recStopBtn: document.getElementById("rec-stop-btn"),
+    recPreviewArea: document.getElementById("rec-preview-area"),
+    recAudioPreview: document.getElementById("rec-audio-preview"),
+    recSendBtn: document.getElementById("rec-send-btn"),
+    recClearBtn: document.getElementById("rec-clear-btn"),
+    recHistoryWrap: document.getElementById("rec-history-wrap"),
+    recHistoryList: document.getElementById("rec-history-list"),
+
+    desktopFileInput: document.getElementById("desktop-file-input"),
+    desktopFileOverwrite: document.getElementById("desktop-file-overwrite"),
+    desktopFileInfo: document.getElementById("desktop-file-info"),
+    fileAlert: document.getElementById("file-alert"),
+    fileHint: document.getElementById("file-hint"),
+    sendDesktopFileBtn: document.getElementById("send-desktop-file-btn"),
+    fileResultsWrap: document.getElementById("file-results-wrap"),
+    fileResultsSummary: document.getElementById("file-results-summary"),
+    fileResultsList: document.getElementById("file-results-list"),
 
     boardsSummary: document.getElementById("boards-summary"),
     selectedCountBadge: document.getElementById("selected-count-badge"),
@@ -260,13 +296,14 @@
   }
 
   async function refreshAllData() {
-    const [boards, announcements, recent, quickReplies, voiceStatus] =
+    const [boards, announcements, recent, quickReplies, voiceStatus, recordings] =
       await Promise.all([
         apiRequest("/api/boards"),
         apiRequest("/api/announcements?limit=100"),
         apiRequest("/api/messages/recent"),
         apiRequest("/api/settings/quick-replies"),
         apiRequest("/api/voice/status").catch(() => null),
+        apiRequest("/api/voice/recordings").catch(() => []),
       ]);
 
     state.boards = Array.isArray(boards) ? boards : [];
@@ -283,6 +320,7 @@
     if (voiceStatus && typeof voiceStatus === "object") {
       state.voiceServerState = voiceStatus;
     }
+    state.recordings = Array.isArray(recordings) ? recordings : [];
 
     renderBoards();
     renderRecentMessages();
@@ -290,6 +328,8 @@
     renderAnnouncementsList();
     updateComposeState();
     renderVoiceUi();
+    renderRecordingHistory();
+    renderFileSendUi();
 
     if (
       state.selectedAnnouncementId &&
@@ -414,6 +454,7 @@
       renderBoards();
       updateComposeState();
       renderVoiceUi();
+      renderFileSendUi();
     } else if (evt.type === "AnnouncementCreated") {
       const exists = state.announcements.some((a) => a.id === evt.id);
       if (!exists) {
@@ -446,6 +487,11 @@
         cleanupLocalVoiceCapture();
       }
       renderVoiceUi();
+    } else if (evt.type === "FileTransferUpdated") {
+      if (evt.transfer_id === state.activeFileTransferId) {
+        state.fileTransferResults.set(evt.board_id, evt);
+        renderFileTransferResults();
+      }
     }
   }
 
@@ -607,6 +653,7 @@
     renderBoards();
     updateComposeState();
     renderVoiceUi();
+    renderFileSendUi();
   }
 
   /* ==================== CANLI SESLİ ANONS ==================== */
@@ -614,17 +661,26 @@
   const VOICE_TARGET_SAMPLE_RATE = 16000;
 
   function switchComposeTab(tab) {
+    const isText = tab === "text";
     const isVoice = tab === "voice";
-    dom.tabBtnText.classList.toggle("active", !isVoice);
-    dom.tabBtnText.setAttribute("aria-selected", String(!isVoice));
+    const isFile = tab === "file";
+
+    dom.tabBtnText.classList.toggle("active", isText);
+    dom.tabBtnText.setAttribute("aria-selected", String(isText));
     dom.tabBtnVoice.classList.toggle("active", isVoice);
     dom.tabBtnVoice.setAttribute("aria-selected", String(isVoice));
-    dom.textComposePane.classList.toggle("hidden", isVoice);
+    dom.tabBtnFile.classList.toggle("active", isFile);
+    dom.tabBtnFile.setAttribute("aria-selected", String(isFile));
+
+    dom.textComposePane.classList.toggle("hidden", !isText);
     dom.voiceComposePane.classList.toggle("hidden", !isVoice);
+    dom.fileComposePane.classList.toggle("hidden", !isFile);
 
     if (isVoice) {
       refreshMicrophoneList(false);
       renderVoiceUi();
+    } else if (isFile) {
+      renderFileSendUi();
     }
   }
 
@@ -1007,6 +1063,452 @@
         // ignore
       }
       renderVoiceUi();
+    }
+  }
+
+  /* ==================== SES KAYDI OLUŞTUR & GÖNDER ==================== */
+
+  function encodeWavPcm16(chunks, sampleRate) {
+    let totalSamples = 0;
+    for (const c of chunks) {
+      totalSamples += c.length;
+    }
+    const dataBytes = totalSamples * 2;
+    const buffer = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(buffer);
+
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i++) {
+        view.setUint8(offset + i, str.charCodeAt(i));
+      }
+    };
+
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + dataBytes, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, dataBytes, true);
+
+    let offset = 44;
+    for (const chunk of chunks) {
+      for (let i = 0; i < chunk.length; i++) {
+        view.setInt16(offset, chunk[i], true);
+        offset += 2;
+      }
+    }
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  function cleanupRecordingCapture() {
+    state.recActive = false;
+    if (state.recTimerInterval) {
+      window.clearInterval(state.recTimerInterval);
+      state.recTimerInterval = null;
+    }
+    if (state.recProcessor) {
+      try {
+        state.recProcessor.disconnect();
+        state.recProcessor.onaudioprocess = null;
+      } catch {
+        // ignore
+      }
+      state.recProcessor = null;
+    }
+    if (state.recSource) {
+      try {
+        state.recSource.disconnect();
+      } catch {
+        // ignore
+      }
+      state.recSource = null;
+    }
+    if (state.recAudioCtx) {
+      try {
+        state.recAudioCtx.close();
+      } catch {
+        // ignore
+      }
+      state.recAudioCtx = null;
+    }
+    if (state.recStream) {
+      for (const track of state.recStream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      state.recStream = null;
+    }
+    dom.recStartBtn.classList.remove("hidden");
+    dom.recStopBtn.classList.add("hidden");
+  }
+
+  async function startVoiceRecording() {
+    hideAlert(dom.voiceAlert);
+    if (state.voiceLocalActive) {
+      showAlert(dom.voiceAlert, "Canlı yayın sürerken ses kaydı alınamaz.");
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showAlert(
+        dom.voiceAlert,
+        "Mikrofon erişimi için paneli http://localhost:8080 veya HTTPS üzerinden açın."
+      );
+      return;
+    }
+
+    clearRecordedAudio();
+
+    let stream;
+    try {
+      const micId = dom.voiceMicSelect.value;
+      const audioConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+      if (micId) {
+        audioConstraints.deviceId = { exact: micId };
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      refreshMicrophoneList(false);
+    } catch (err) {
+      showAlert(
+        dom.voiceAlert,
+        `Mikrofon izni alınamadı: ${err && err.message ? err.message : "Erişim reddedildi"}`
+      );
+      return;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioCtx();
+    const source = audioCtx.createMediaStreamSource(stream);
+    const processor = audioCtx.createScriptProcessor(2048, 1, 1);
+    const silentGain = audioCtx.createGain();
+    silentGain.gain.value = 0;
+
+    state.recChunks = [];
+    state.recStream = stream;
+    state.recAudioCtx = audioCtx;
+    state.recSource = source;
+    state.recProcessor = processor;
+    state.recActive = true;
+    state.recStartedAtMs = Date.now();
+
+    processor.onaudioprocess = (audioEvent) => {
+      if (!state.recActive) return;
+      const input = audioEvent.inputBuffer.getChannelData(0);
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i++) {
+        sumSq += input[i] * input[i];
+      }
+      const pct = Math.min(100, Math.round(Math.sqrt(sumSq / input.length) * 320));
+      dom.voiceVuBar.style.width = `${pct}%`;
+      dom.voiceLevelPct.textContent = `${pct}%`;
+
+      const pcm16 = downsampleFloat32ToPcm16(
+        input,
+        audioCtx.sampleRate,
+        VOICE_TARGET_SAMPLE_RATE
+      );
+      state.recChunks.push(pcm16);
+    };
+
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(audioCtx.destination);
+
+    dom.recStartBtn.classList.add("hidden");
+    dom.recStopBtn.classList.remove("hidden");
+    dom.recTimer.textContent = "00:00";
+    state.recTimerInterval = window.setInterval(() => {
+      if (state.recStartedAtMs) {
+        dom.recTimer.textContent = formatDurationMMSS(Date.now() - state.recStartedAtMs);
+      }
+    }, 300);
+  }
+
+  function stopVoiceRecording() {
+    if (!state.recActive) return;
+    const chunks = state.recChunks;
+    cleanupRecordingCapture();
+    dom.voiceVuBar.style.width = "0%";
+    dom.voiceLevelPct.textContent = "0%";
+
+    if (!chunks || chunks.length === 0) {
+      showAlert(dom.voiceAlert, "Boş ses kaydı oluşturulamadı.");
+      return;
+    }
+
+    const wavBlob = encodeWavPcm16(chunks, VOICE_TARGET_SAMPLE_RATE);
+    state.recWavBlob = wavBlob;
+    state.recPreviewUrl = URL.createObjectURL(wavBlob);
+    dom.recAudioPreview.src = state.recPreviewUrl;
+    dom.recPreviewArea.classList.remove("hidden");
+  }
+
+  function clearRecordedAudio() {
+    if (state.recPreviewUrl) {
+      URL.revokeObjectURL(state.recPreviewUrl);
+      state.recPreviewUrl = null;
+    }
+    state.recWavBlob = null;
+    state.recChunks = [];
+    dom.recAudioPreview.removeAttribute("src");
+    dom.recPreviewArea.classList.add("hidden");
+    dom.recTimer.textContent = "00:00";
+  }
+
+  async function sendRecordedAudio() {
+    hideAlert(dom.voiceAlert);
+    if (!state.recWavBlob) {
+      showAlert(dom.voiceAlert, "Önce bir ses kaydı oluşturun.");
+      return;
+    }
+    const targetBoards = getSelectedOnlineBoardIds();
+    if (targetBoards.length === 0) {
+      showAlert(dom.voiceAlert, "Ses kaydını göndermek için en az bir açık tahta seçin.");
+      return;
+    }
+
+    dom.recSendBtn.disabled = true;
+    try {
+      const params = new URLSearchParams({
+        board_ids: targetBoards.join(","),
+        chime: String(dom.voiceChimeCheckbox.checked),
+      });
+      const recName = dom.recNameInput.value.trim();
+      if (recName) {
+        params.set("name", recName);
+      }
+
+      const res = await fetch(`/api/voice/recordings?${params.toString()}`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "audio/wav" },
+        body: state.recWavBlob,
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((payload && payload.error) || `HTTP ${res.status}`);
+      }
+
+      if (payload && payload.clip) {
+        state.recordings.unshift(payload.clip);
+        if (state.recordings.length > 20) state.recordings.length = 20;
+        renderRecordingHistory();
+      }
+      dom.recNameInput.value = "";
+      showToast(
+        `Ses kaydı ${payload ? payload.sent_count : targetBoards.length} tahtaya gönderildi.`,
+        "success"
+      );
+    } catch (err) {
+      showAlert(dom.voiceAlert, err.message || "Ses kaydı gönderilemedi.");
+    } finally {
+      dom.recSendBtn.disabled = false;
+    }
+  }
+
+  async function replaySavedRecording(clip) {
+    hideAlert(dom.voiceAlert);
+    const targetBoards = getSelectedOnlineBoardIds();
+    if (targetBoards.length === 0) {
+      showAlert(dom.voiceAlert, "Tekrar çalmak için sol listeden en az bir açık tahta seçin.");
+      return;
+    }
+    try {
+      const res = await apiRequest(`/api/voice/recordings/${encodeURIComponent(clip.id)}/play`, {
+        method: "POST",
+        body: JSON.stringify({
+          board_ids: targetBoards,
+          chime: dom.voiceChimeCheckbox.checked,
+        }),
+      });
+      showToast(
+        `"${clip.name}" ${res.sent_count} tahtada çalınıyor.`,
+        "success"
+      );
+    } catch (err) {
+      showAlert(dom.voiceAlert, err.message || "Kayıt çalınamadı.");
+    }
+  }
+
+  function renderRecordingHistory() {
+    dom.recHistoryList.replaceChildren();
+    if (!state.recordings || state.recordings.length === 0) {
+      dom.recHistoryWrap.classList.add("hidden");
+      return;
+    }
+    dom.recHistoryWrap.classList.remove("hidden");
+    for (const clip of state.recordings.slice(0, 8)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "rec-history-chip";
+      btn.title = "Seçili açık tahtalarda tekrar çal";
+      btn.textContent = `🔊 ${clip.name}`;
+      btn.addEventListener("click", () => replaySavedRecording(clip));
+      dom.recHistoryList.appendChild(btn);
+    }
+  }
+
+  /* ==================== MASAÜSTÜNE DOSYA GÖNDER ==================== */
+
+  function formatFileSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function renderFileSendUi() {
+    const file =
+      dom.desktopFileInput && dom.desktopFileInput.files
+        ? dom.desktopFileInput.files[0]
+        : null;
+    const selectedCount = state.selectedBoardIds.size;
+
+    if (file) {
+      dom.desktopFileInfo.textContent = `${file.name} (${formatFileSize(file.size)})`;
+    } else {
+      dom.desktopFileInfo.textContent = "Dosya seçilmedi";
+    }
+
+    dom.sendDesktopFileBtn.disabled = !file || selectedCount === 0;
+
+    if (selectedCount === 0) {
+      dom.fileHint.textContent = "Sol listeden en az bir tahta seçin.";
+    } else if (!file) {
+      dom.fileHint.textContent = `${selectedCount} tahta seçili. Gönderilecek dosyayı seçin.`;
+    } else {
+      dom.fileHint.textContent = `"${file.name}" dosyası ${selectedCount} seçili tahtanın masaüstüne gönderilecek.`;
+    }
+  }
+
+  async function handleSendDesktopFile() {
+    hideAlert(dom.fileAlert);
+    const file =
+      dom.desktopFileInput && dom.desktopFileInput.files
+        ? dom.desktopFileInput.files[0]
+        : null;
+    const boardIds = [...state.selectedBoardIds];
+
+    if (!file || boardIds.length === 0) {
+      showAlert(dom.fileAlert, "Dosya ve en az bir hedef tahta seçilmelidir.");
+      return;
+    }
+
+    if (file.size > 100 * 1024 * 1024) {
+      showAlert(dom.fileAlert, "Dosya boyutu 100 MB sınırını aşıyor.");
+      return;
+    }
+
+    dom.sendDesktopFileBtn.disabled = true;
+    dom.sendDesktopFileBtn.textContent = "Gönderiliyor...";
+
+    try {
+      const params = new URLSearchParams({
+        board_ids: boardIds.join(","),
+        file_name: file.name,
+        overwrite: String(dom.desktopFileOverwrite.checked),
+      });
+
+      const res = await fetch(`/api/files/send?${params.toString()}`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((payload && payload.error) || `HTTP ${res.status}`);
+      }
+
+      state.activeFileTransferId = payload.transfer_id;
+      state.fileTransferResults.clear();
+
+      for (const id of payload.sent_boards || []) {
+        const board = state.boards.find((b) => b.id === id);
+        state.fileTransferResults.set(id, {
+          transfer_id: payload.transfer_id,
+          board_id: id,
+          board_name: board ? board.name : id,
+          file_name: payload.file_name,
+          ok: null,
+          saved_path: null,
+          error: null,
+        });
+      }
+      for (const id of payload.offline_boards || []) {
+        const board = state.boards.find((b) => b.id === id);
+        state.fileTransferResults.set(id, {
+          transfer_id: payload.transfer_id,
+          board_id: id,
+          board_name: board ? board.name : id,
+          file_name: payload.file_name,
+          ok: false,
+          saved_path: null,
+          error: "Tahta çevrimdışı",
+        });
+      }
+
+      renderFileTransferResults();
+      showToast(
+        `"${payload.file_name}" ${payload.sent_count} açık tahtaya gönderildi.`,
+        "success"
+      );
+    } catch (err) {
+      showAlert(dom.fileAlert, err.message || "Dosya gönderilemedi.");
+    } finally {
+      dom.sendDesktopFileBtn.textContent = "📤 Masaüstüne Gönder";
+      renderFileSendUi();
+    }
+  }
+
+  function renderFileTransferResults() {
+    const items = [...state.fileTransferResults.values()];
+    if (items.length === 0) {
+      dom.fileResultsWrap.classList.add("hidden");
+      return;
+    }
+    dom.fileResultsWrap.classList.remove("hidden");
+
+    const okCount = items.filter((i) => i.ok === true).length;
+    const errCount = items.filter((i) => i.ok === false).length;
+    dom.fileResultsSummary.textContent = `${okCount} başarılı • ${errCount} hatalı / toplam ${items.length}`;
+
+    dom.fileResultsList.replaceChildren();
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = "file-result-row";
+
+      const left = document.createElement("span");
+      left.textContent = `${item.board_name} — ${item.file_name}`;
+
+      const badge = document.createElement("span");
+      if (item.ok === true) {
+        badge.className = "badge badge-online";
+        badge.textContent = "Masaüstüne kaydedildi";
+        if (item.saved_path) badge.title = item.saved_path;
+      } else if (item.ok === false) {
+        badge.className = "badge badge-offline";
+        badge.textContent = item.error || "Hata";
+      } else {
+        badge.className = "badge badge-neutral";
+        badge.textContent = "Gönderiliyor...";
+      }
+
+      row.appendChild(left);
+      row.appendChild(badge);
+      dom.fileResultsList.appendChild(row);
     }
   }
 
@@ -1691,6 +2193,7 @@
       renderBoards();
       updateComposeState();
       renderVoiceUi();
+      renderFileSendUi();
     });
 
     dom.selectOnlineBtn.addEventListener("click", () => {
@@ -1700,6 +2203,7 @@
       renderBoards();
       updateComposeState();
       renderVoiceUi();
+      renderFileSendUi();
     });
 
     dom.selectClearBtn.addEventListener("click", () => {
@@ -1707,9 +2211,10 @@
       renderBoards();
       updateComposeState();
       renderVoiceUi();
+      renderFileSendUi();
     });
 
-    // Yazılı Duyuru / Canlı Sesli Anons sekme geçişi
+    // Yazılı Duyuru / Sesli Anons / Dosya Gönder sekme geçişi
     for (const tabBtn of document.querySelectorAll("[data-compose-tab]")) {
       tabBtn.addEventListener("click", () => {
         const tab = tabBtn.getAttribute("data-compose-tab");
@@ -1723,6 +2228,14 @@
     dom.voiceStartBtn.addEventListener("click", startVoiceBroadcast);
     dom.voiceStopBtn.addEventListener("click", stopVoiceBroadcast);
     dom.topbarVoiceStopBtn.addEventListener("click", stopVoiceBroadcast);
+
+    dom.recStartBtn.addEventListener("click", startVoiceRecording);
+    dom.recStopBtn.addEventListener("click", stopVoiceRecording);
+    dom.recSendBtn.addEventListener("click", sendRecordedAudio);
+    dom.recClearBtn.addEventListener("click", clearRecordedAudio);
+
+    dom.desktopFileInput.addEventListener("change", renderFileSendUi);
+    dom.sendDesktopFileBtn.addEventListener("click", handleSendDesktopFile);
 
     window.addEventListener("beforeunload", () => {
       if (state.voiceLocalActive) {

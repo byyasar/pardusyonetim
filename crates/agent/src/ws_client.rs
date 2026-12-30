@@ -115,7 +115,11 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
 
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<AgentToServer>();
     let detector_cfg = config.clone();
-    let queue = AnnouncementQueue::new(runner, move || detect_session(&detector_cfg), outgoing_tx);
+    let queue = AnnouncementQueue::new(
+        runner,
+        move || detect_session(&detector_cfg),
+        outgoing_tx.clone(),
+    );
     let voice_player = VoicePlayer::new();
     let mut pending_outgoing: Option<AgentToServer> = None;
     let mut attempt: u32 = 0;
@@ -126,6 +130,7 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
             &queue,
             &voice_player,
             &tray,
+            &outgoing_tx,
             &mut outgoing_rx,
             &mut pending_outgoing,
         )
@@ -289,6 +294,7 @@ async fn connect_and_run(
     queue: &AnnouncementQueue,
     voice_player: &VoicePlayer,
     tray: &TrayHandle,
+    outgoing_tx: &mpsc::UnboundedSender<AgentToServer>,
     outgoing_rx: &mut mpsc::UnboundedReceiver<AgentToServer>,
     pending_outgoing: &mut Option<AgentToServer>,
 ) -> Result<(), String> {
@@ -400,6 +406,57 @@ async fn connect_and_run(
                             }
                             Ok(ServerToAgent::VoiceStop { session_id }) => {
                                 voice_player.stop(&session_id);
+                            }
+                            Ok(ServerToAgent::PlayAudioClip {
+                                clip_id,
+                                download_path,
+                                sha256,
+                                chime,
+                            }) => {
+                                let server_url = config.server_url.clone();
+                                let token = config.token.clone();
+                                let vp = voice_player.clone();
+                                let session = detect_session(config);
+                                tokio::spawn(async move {
+                                    crate::file_receiver::download_and_play_audio_clip(
+                                        server_url,
+                                        token,
+                                        clip_id,
+                                        download_path,
+                                        sha256,
+                                        chime,
+                                        vp,
+                                        session,
+                                    )
+                                    .await;
+                                });
+                            }
+                            Ok(ServerToAgent::SaveDesktopFile {
+                                transfer_id,
+                                file_name,
+                                download_path,
+                                sha256,
+                                overwrite,
+                            }) => {
+                                let server_url = config.server_url.clone();
+                                let token = config.token.clone();
+                                let session = detect_session(config);
+                                let tx = outgoing_tx.clone();
+                                tokio::spawn(async move {
+                                    let result =
+                                        crate::file_receiver::download_and_save_desktop_file(
+                                            server_url,
+                                            token,
+                                            transfer_id,
+                                            file_name,
+                                            download_path,
+                                            sha256,
+                                            overwrite,
+                                            session,
+                                        )
+                                        .await;
+                                    let _ = tx.send(result);
+                                });
                             }
                             Ok(ServerToAgent::Ping) => {
                                 debug!("Sunucudan uygulama Ping mesajı alındı");

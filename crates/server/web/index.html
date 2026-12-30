@@ -123,7 +123,17 @@
               class="compose-tab"
               data-compose-tab="voice"
             >
-              🎙️ Canlı Sesli Anons
+              🎙️ Sesli Anons
+            </button>
+            <button
+              id="tab-btn-file"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="compose-tab"
+              data-compose-tab="file"
+            >
+              📁 Dosya Gönder
             </button>
           </div>
 
@@ -295,6 +305,96 @@
                   ⏹️ Anonsu Durdur
                 </button>
               </div>
+            </div>
+
+            <!-- Ses Kaydı Oluştur ve Gönder -->
+            <div class="voice-recording-box">
+              <div class="field-label-row">
+                <strong>⏺️ Ses Kaydı Oluştur ve Gönder</strong>
+                <span id="rec-timer" class="voice-timer muted-text">00:00</span>
+              </div>
+              <p class="muted-text">
+                Mikrofondan ses kaydı alın, dinleyip onayladıktan sonra seçili tahtalara gönderin.
+              </p>
+
+              <div class="rec-controls-row">
+                <input
+                  id="rec-name-input"
+                  type="text"
+                  maxlength="80"
+                  placeholder="Kayıt adı (isteğe bağlı, ör. Teneffüs duyurusu)"
+                  class="rec-name-input"
+                >
+                <button id="rec-start-btn" type="button" class="btn btn-secondary btn-sm">
+                  ⏺️ Kaydı Başlat
+                </button>
+                <button id="rec-stop-btn" type="button" class="btn btn-danger btn-sm hidden">
+                  ⏹️ Kaydı Bitir
+                </button>
+              </div>
+
+              <div id="rec-preview-area" class="rec-preview-area hidden">
+                <audio id="rec-audio-preview" controls class="rec-audio-player"></audio>
+                <div class="rec-preview-actions">
+                  <button id="rec-send-btn" type="button" class="btn btn-primary btn-sm">
+                    🔊 Seçili Tahtalara Gönder
+                  </button>
+                  <button id="rec-clear-btn" type="button" class="btn btn-ghost btn-sm">
+                    🗑️ Sil
+                  </button>
+                </div>
+              </div>
+
+              <div id="rec-history-wrap" class="rec-history-wrap hidden">
+                <span class="muted-text">Son kayıtlar (seçili tahtalarda tekrar çal):</span>
+                <div id="rec-history-list" class="rec-history-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Masaüstüne Dosya Gönder Sekmesi -->
+          <div id="file-compose-pane" class="file-pane hidden">
+            <div class="panel-header">
+              <div>
+                <h2>Masaüstüne Dosya Gönder</h2>
+                <p class="muted-text">
+                  Seçtiğiniz dosyayı seçili tahtaların Masaüstü (Desktop) klasörüne kaydedin
+                </p>
+              </div>
+            </div>
+
+            <div class="file-picker-box">
+              <div class="field">
+                <label for="desktop-file-input">Gönderilecek Dosya (en fazla 100 MB)</label>
+                <input id="desktop-file-input" type="file" class="file-input">
+              </div>
+
+              <div class="file-options-row">
+                <label class="checkbox-card" for="desktop-file-overwrite">
+                  <input id="desktop-file-overwrite" type="checkbox" checked>
+                  <span>Aynı isimde dosya varsa üzerine yaz</span>
+                </label>
+                <span id="desktop-file-info" class="muted-text">Dosya seçilmedi</span>
+              </div>
+            </div>
+
+            <div id="file-alert" class="alert alert-error hidden" role="alert"></div>
+
+            <div class="compose-footer">
+              <div id="file-hint" class="muted-text">
+                Sol listeden en az bir tahta ve bir dosya seçin.
+              </div>
+              <button id="send-desktop-file-btn" type="button" class="btn btn-primary" disabled>
+                📤 Masaüstüne Gönder
+              </button>
+            </div>
+
+            <div id="file-results-wrap" class="file-results-wrap hidden">
+              <div class="field-label-row">
+                <strong>Son Dosya Aktarımı Durumu</strong>
+                <span id="file-results-summary" class="muted-text"></span>
+              </div>
+              <div id="file-results-list" class="file-results-list"></div>
             </div>
           </div>
         </section>

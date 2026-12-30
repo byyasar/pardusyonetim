@@ -6,12 +6,39 @@ use crate::db::Db;
 use axum::body::Bytes;
 use chrono::Utc;
 use protocol::{ServerToAgent, UiEvent, VoiceState};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc, watch, RwLock};
 use uuid::Uuid;
 
 /// Ajan başına bekleyen en fazla canlı ses paketi (32 × 40 ms ≈ 1.28 sn).
 pub const AGENT_AUDIO_CHANNEL_CAPACITY: usize = 32;
+const MAX_STORED_CLIPS: usize = 20;
+const MAX_STORED_TRANSFERS: usize = 25;
+
+/// Sunucuda saklanan WAV ses kaydı.
+#[derive(Debug, Clone)]
+pub struct StoredAudioClip {
+    pub id: String,
+    pub name: String,
+    pub sha256: String,
+    pub size_bytes: usize,
+    pub created_by: String,
+    pub created_at: String,
+    pub data: Bytes,
+}
+
+/// Sunucuda geçici saklanan masaüstü dosya aktarımı kaydı.
+#[derive(Debug, Clone)]
+pub struct StoredFileTransfer {
+    pub transfer_id: String,
+    pub file_name: String,
+    pub sha256: String,
+    pub size_bytes: usize,
+    pub path: PathBuf,
+    pub created_by: String,
+    pub created_at: String,
+}
 
 /// Bağlı bir tahta ajanının WebSocket kontrol + ses gönderim kanalları ve benzersiz bağlantı kimliği.
 #[derive(Debug, Clone)]
@@ -50,6 +77,8 @@ pub struct AppState {
     pub ui_tx: broadcast::Sender<UiEvent>,
     pub sessions: SessionStore,
     active_voice: RwLock<Option<ActiveVoiceSession>>,
+    audio_clips: RwLock<VecDeque<StoredAudioClip>>,
+    file_transfers: RwLock<VecDeque<StoredFileTransfer>>,
 }
 
 impl AppState {
@@ -63,6 +92,8 @@ impl AppState {
             ui_tx,
             sessions: SessionStore::new(),
             active_voice: RwLock::new(None),
+            audio_clips: RwLock::new(VecDeque::new()),
+            file_transfers: RwLock::new(VecDeque::new()),
         }
     }
 
@@ -265,5 +296,57 @@ impl AppState {
         }
         self.broadcast_ui(UiEvent::VoiceStateChanged(VoiceState::default()));
         true
+    }
+
+    /// Yeni WAV ses kaydını bellek önbelleğine ekler (en fazla `MAX_STORED_CLIPS`).
+    pub async fn store_audio_clip(&self, clip: StoredAudioClip) {
+        let mut clips = self.audio_clips.write().await;
+        clips.push_front(clip);
+        while clips.len() > MAX_STORED_CLIPS {
+            clips.pop_back();
+        }
+    }
+
+    /// Kimliğe göre saklanan WAV ses kaydını döndürür.
+    pub async fn get_audio_clip(&self, clip_id: &str) -> Option<StoredAudioClip> {
+        self.audio_clips
+            .read()
+            .await
+            .iter()
+            .find(|c| c.id == clip_id)
+            .cloned()
+    }
+
+    /// Saklanan tüm ses kayıtlarını yeniden eskiye döndürür.
+    pub async fn list_audio_clips(&self) -> Vec<StoredAudioClip> {
+        self.audio_clips.read().await.iter().cloned().collect()
+    }
+
+    /// Masaüstü dosya aktarımı kaydını ekler; sınır aşılırsa en eski geçici dosyayı siler.
+    pub async fn store_file_transfer(&self, transfer: StoredFileTransfer) {
+        let evicted = {
+            let mut transfers = self.file_transfers.write().await;
+            transfers.push_front(transfer);
+            let mut removed = Vec::new();
+            while transfers.len() > MAX_STORED_TRANSFERS {
+                if let Some(old) = transfers.pop_back() {
+                    removed.push(old.path);
+                }
+            }
+            removed
+        };
+        for path in evicted {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+
+    /// Kimliğe göre dosya aktarımı adını ve disk yolunu döndürür.
+    pub async fn get_file_transfer_info(&self, transfer_id: &str) -> Option<(String, PathBuf)> {
+        self.file_transfers
+            .read()
+            .await
+            .iter()
+            .find(|t| t.transfer_id == transfer_id)
+            .map(|t| (t.file_name.clone(), t.path.clone()))
     }
 }

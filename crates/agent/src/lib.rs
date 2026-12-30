@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod exit_auth;
+pub mod file_receiver;
 pub mod popup_runner;
 pub mod session;
 pub mod tray;

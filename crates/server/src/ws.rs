@@ -255,6 +255,40 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                     }
                                 }
                             }
+                            Ok(AgentToServer::FileTransferResult {
+                                transfer_id,
+                                ok,
+                                saved_path,
+                                error,
+                            }) => {
+                                if let Some(ref board_id) = registered_board_id {
+                                    let board_name = state
+                                        .db
+                                        .get_board(board_id)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .map(|b| b.name)
+                                        .unwrap_or_else(|| board_id.clone());
+                                    let file_name = state
+                                        .get_file_transfer_info(&transfer_id)
+                                        .await
+                                        .map(|(n, _)| n)
+                                        .unwrap_or_default();
+                                    state.broadcast_ui(UiEvent::FileTransferUpdated(
+                                        protocol::FileTransferStatus {
+                                            transfer_id,
+                                            board_id: board_id.clone(),
+                                            board_name,
+                                            file_name,
+                                            ok,
+                                            saved_path,
+                                            error,
+                                            updated_at: Utc::now().to_rfc3339(),
+                                        },
+                                    ));
+                                }
+                            }
                             Err(err) => {
                                 warn!("Geçersiz ajan JSON mesajı: {err}");
                             }

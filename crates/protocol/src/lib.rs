@@ -173,6 +173,12 @@ pub enum AgentToServer {
         teacher_name: Option<String>,
         responded_at: String,
     },
+    FileTransferResult {
+        transfer_id: String,
+        ok: bool,
+        saved_path: Option<String>,
+        error: Option<String>,
+    },
 }
 
 /// Merkezi sunucudan tahta ajanına gönderilen WebSocket mesajları.
@@ -198,6 +204,19 @@ pub enum ServerToAgent {
     },
     VoiceStop {
         session_id: String,
+    },
+    PlayAudioClip {
+        clip_id: String,
+        download_path: String,
+        sha256: String,
+        chime: bool,
+    },
+    SaveDesktopFile {
+        transfer_id: String,
+        file_name: String,
+        download_path: String,
+        sha256: String,
+        overwrite: bool,
     },
     Ping,
 }
@@ -234,6 +253,19 @@ fn default_voice_chime() -> bool {
     true
 }
 
+/// Bir tahtaya gönderilen masaüstü dosyasının canlı teslimat durumu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTransferStatus {
+    pub transfer_id: String,
+    pub board_id: String,
+    pub board_name: String,
+    pub file_name: String,
+    pub ok: bool,
+    pub saved_path: Option<String>,
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
 /// Yönetici Web UI istemcilerine `/ws/ui` üzerinden yayınlanan canlı olaylar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -242,6 +274,7 @@ pub enum UiEvent {
     AnnouncementCreated(AnnouncementSummary),
     DeliveryUpdated(DeliveryRecord),
     VoiceStateChanged(VoiceState),
+    FileTransferUpdated(FileTransferStatus),
 }
 
 /// Web paneli cihaz listesi ve API yanıtlarında kullanılan tahta özeti.
@@ -674,6 +707,43 @@ mod tests {
                 sample_rate: 16_000,
                 chime: true,
             }
+        );
+
+        let clip = ServerToAgent::PlayAudioClip {
+            clip_id: "clip-1".to_string(),
+            download_path: "/api/agent/clips/clip-1".to_string(),
+            sha256: "abc123".to_string(),
+            chime: true,
+        };
+        let clip_json = serde_json::to_string(&clip).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ServerToAgent>(&clip_json).unwrap(),
+            clip
+        );
+
+        let save = ServerToAgent::SaveDesktopFile {
+            transfer_id: "ft-1".to_string(),
+            file_name: "ders-programi.pdf".to_string(),
+            download_path: "/api/agent/files/ft-1".to_string(),
+            sha256: "def456".to_string(),
+            overwrite: true,
+        };
+        let save_json = serde_json::to_string(&save).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ServerToAgent>(&save_json).unwrap(),
+            save
+        );
+
+        let ft_res = AgentToServer::FileTransferResult {
+            transfer_id: "ft-1".to_string(),
+            ok: true,
+            saved_path: Some("/home/ogretmen/Masaüstü/ders-programi.pdf".to_string()),
+            error: None,
+        };
+        let ft_json = serde_json::to_string(&ft_res).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AgentToServer>(&ft_json).unwrap(),
+            ft_res
         );
     }
 }

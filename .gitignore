@@ -2,6 +2,7 @@
 /target/
 /dist/
 /updates/
+/uploads/
 Cargo.lock
 
 # SQLite
