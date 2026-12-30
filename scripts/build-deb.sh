@@ -52,6 +52,7 @@ mkdir -p \
   "${PKG_ROOT}/DEBIAN" \
   "${PKG_ROOT}/usr/bin" \
   "${PKG_ROOT}/etc/etap-mys" \
+  "${PKG_ROOT}/etc/xdg/autostart" \
   "${PKG_ROOT}/lib/systemd/system"
 
 install -m 0755 "${BIN_DIR}/agent" "${PKG_ROOT}/usr/bin/etap-mys-agent"
@@ -62,6 +63,7 @@ if command -v "${STRIP_BIN}" >/dev/null 2>&1; then
 fi
 
 install -m 0600 "deploy/deb/agent/agent.env" "${PKG_ROOT}/etc/etap-mys/agent.env"
+install -m 0644 "deploy/deb/agent/etap-mys-tray.desktop" "${PKG_ROOT}/etc/xdg/autostart/etap-mys-tray.desktop"
 install -m 0644 "deploy/deb/agent/etap-mys-agent.service" "${PKG_ROOT}/lib/systemd/system/etap-mys-agent.service"
 install -m 0755 "deploy/deb/agent/postinst" "${PKG_ROOT}/DEBIAN/postinst"
 install -m 0755 "deploy/deb/agent/prerm" "${PKG_ROOT}/DEBIAN/prerm"

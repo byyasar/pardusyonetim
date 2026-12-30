@@ -47,6 +47,8 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         env!("CARGO_PKG_VERSION").to_string(),
         tray_cmd_tx,
     );
+    // İlk durum dosyasını (/run/etap-mys/status.json) hemen oluştur
+    tray.update(|_| {});
 
     // Arka plan güncelleme ve sistem tepsisi komut işçisi
     let upd_cfg = config.clone();
@@ -55,6 +57,8 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         let current_version = env!("CARGO_PKG_VERSION");
         let mut periodic = tokio::time::interval(Duration::from_secs(600));
         periodic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ipc_poll = tokio::time::interval(Duration::from_secs(1));
+        ipc_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // İlk kontrolü 5 sn sonra yap (bağlantı oturduktan sonra)
         tokio::time::sleep(Duration::from_secs(5)).await;
         run_update_check(&upd_cfg, current_version, &upd_tray, false).await;
@@ -64,6 +68,19 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
             tokio::select! {
                 _ = periodic.tick() => {
                     run_update_check(&upd_cfg, current_version, &upd_tray, false).await;
+                }
+                _ = ipc_poll.tick() => {
+                    if let Some(cmd) = crate::tray_ipc::poll_ipc_command() {
+                        match cmd {
+                            TrayCommand::CheckUpdate => {
+                                run_update_check(&upd_cfg, current_version, &upd_tray, true).await;
+                            }
+                            TrayCommand::ApplyUpdate => {
+                                run_apply_update(&upd_cfg, &upd_tray).await;
+                            }
+                            TrayCommand::Quit => {}
+                        }
+                    }
                 }
                 cmd = tray_cmd_rx.recv() => {
                     match cmd {

@@ -5,6 +5,7 @@
 //! - Diğer platformlar: No-op
 
 use protocol::UpdateCheckResponse;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
@@ -17,7 +18,7 @@ pub enum TrayCommand {
 }
 
 /// Sistem tepsisi ikonunun ve tooltip'inin anlık görünüm verisi.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TraySnapshot {
     pub connected: bool,
     pub board_name: String,
@@ -72,6 +73,20 @@ pub struct TrayHandle {
 impl TrayHandle {
     /// Durumu günceller ve platform sistem tepsisini anında tazeler.
     pub fn update<F: FnOnce(&mut TraySnapshot)>(&self, f: F) {
+        let snap = if let Ok(mut guard) = self.state.write() {
+            f(&mut guard);
+            Some(guard.clone())
+        } else {
+            None
+        };
+        if let Some(snap) = snap {
+            crate::tray_ipc::write_status_snapshot(&snap);
+        }
+        (self.notify_refresh)();
+    }
+
+    /// Yalnızca yerel tepsi görünümünü günceller (status.json dosyasına yazmaz).
+    pub fn update_local<F: FnOnce(&mut TraySnapshot)>(&self, f: F) {
         if let Ok(mut guard) = self.state.write() {
             f(&mut guard);
         }
@@ -634,6 +649,43 @@ mod linux_tray {
         }
     }
 }
+
+/// Linux kullanıcı oturumunda yalnızca sistem tepsisi ikonunu çalıştırır (`--tray-only`).
+/// Root `systemd` servisinin yazdığı `/run/etap-mys/status.json` dosyasını izler.
+#[cfg(target_os = "linux")]
+pub async fn run_tray_only() {
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TrayCommand>();
+    let initial = crate::tray_ipc::read_status_snapshot().unwrap_or_else(|| {
+        TraySnapshot::new(
+            "ETAP Tahta".to_string(),
+            env!("CARGO_PKG_VERSION").to_string(),
+        )
+    });
+    let tray = spawn_tray(initial.board_name.clone(), initial.current_version.clone(), cmd_tx);
+    tray.update_local(|s| *s = initial);
+
+    let mut poll = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            _ = poll.tick() => {
+                if let Some(snap) = crate::tray_ipc::read_status_snapshot() {
+                    tray.update_local(|s| *s = snap);
+                }
+            }
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(TrayCommand::Quit) | None => break,
+                    Some(other) => {
+                        crate::tray_ipc::send_ipc_command(other);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn run_tray_only() {}
 
 #[cfg(test)]
 mod tests {

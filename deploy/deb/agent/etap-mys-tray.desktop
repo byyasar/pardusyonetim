@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ETAP MYS Tahta Ajani
+Comment=ETAP MYS baglanti durumu ve guncelleme tepsi ikonu
+Exec=/usr/bin/etap-mys-agent --tray-only
+Terminal=false
+Hidden=false
+NoDisplay=false
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=XFCE;KDE;GNOME;Cinnamon;MATE;LXQt;

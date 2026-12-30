@@ -4,6 +4,7 @@ pub mod config;
 pub mod popup_runner;
 pub mod session;
 pub mod tray;
+pub mod tray_ipc;
 pub mod updater;
 pub mod ws_client;
 
