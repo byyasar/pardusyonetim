@@ -158,6 +158,8 @@ fn local_slide_filename(id: &str, index: u32) -> String {
 
 struct SharedBreakState {
     config: Option<BoardSignageConfig>,
+    server_ws_url: String,
+    token: String,
     clock_offset_ms: i64,
     active_window: Option<ActiveBreakWindow>,
     dismissed_slot_key: Option<String>,
@@ -178,6 +180,8 @@ impl BreakBoardManager {
         let cache_dir = media_cache_dir();
         let shared = Arc::new(RwLock::new(SharedBreakState {
             config: None,
+            server_ws_url: String::new(),
+            token: String::new(),
             clock_offset_ms: 0,
             active_window: None,
             dismissed_slot_key: None,
@@ -254,6 +258,8 @@ impl BreakBoardManager {
                 }
             }
             guard.clock_offset_ms = clock_offset_ms;
+            guard.server_ws_url = server_ws_url.clone();
+            guard.token = token.clone();
             guard.config = Some(config.clone());
             guard.cache_dir.clone()
         };
@@ -450,12 +456,17 @@ async fn handle_local_http_conn(
     shared: Arc<RwLock<SharedBreakState>>,
     kiosk_child: Arc<Mutex<Option<Child>>>,
 ) -> std::io::Result<()> {
-    let mut buf = vec![0u8; 8192];
+    let mut buf = vec![0u8; 16384];
     let n = stream.read(&mut buf).await?;
     if n == 0 {
         return Ok(());
     }
-    let req_str = String::from_utf8_lossy(&buf[..n]);
+    let header_end = buf[..n]
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
+        .unwrap_or(n);
+    let req_str = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = req_str.lines();
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
@@ -464,12 +475,25 @@ async fn handle_local_http_conn(
     let path = raw_path.split('?').next().unwrap_or("/");
 
     let mut range_header: Option<String> = None;
+    let mut content_length: usize = 0;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("range") {
                 range_header = Some(v.trim().to_string());
+            } else if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse::<usize>().unwrap_or(0).min(8192);
             }
         }
+    }
+
+    let mut body_bytes = buf[header_end..n].to_vec();
+    while body_bytes.len() < content_length {
+        let mut chunk = vec![0u8; (content_length - body_bytes.len()).min(2048)];
+        let read_n = stream.read(&mut chunk).await?;
+        if read_n == 0 {
+            break;
+        }
+        body_bytes.extend_from_slice(&chunk[..read_n]);
     }
 
     match (method, path) {
@@ -493,24 +517,80 @@ async fn handle_local_http_conn(
             .await?;
         }
         ("POST", "/api/local/dismiss") => {
-            {
-                let mut g = shared.write().unwrap();
-                if let Some(ref win) = g.active_window {
-                    g.dismissed_slot_key = Some(win.slot_key.clone());
+            #[derive(serde::Deserialize)]
+            struct DismissReq {
+                password: String,
+            }
+            let parsed = serde_json::from_slice::<DismissReq>(&body_bytes);
+            let password = match parsed {
+                Ok(r) if !r.password.is_empty() => r.password,
+                _ => {
+                    let err_json = json!({ "error": "Yönetici parolası gereklidir." }).to_string();
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        err_json.as_bytes(),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
+
+            let (srv_url, tok) = {
+                let g = shared.read().unwrap();
+                (g.server_ws_url.clone(), g.token.clone())
+            };
+
+            match crate::updater::verify_admin_password(&srv_url, &tok, &password).await {
+                Ok(true) => {
+                    {
+                        let mut g = shared.write().unwrap();
+                        if let Some(ref win) = g.active_window {
+                            g.dismissed_slot_key = Some(win.slot_key.clone());
+                        }
+                    }
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":true}"#,
+                    )
+                    .await?;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                        if let Ok(mut g) = kiosk_child.lock() {
+                            if let Some(mut child) = g.take() {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                            }
+                        }
+                    });
+                }
+                Ok(false) => {
+                    let err_json = json!({ "error": "Yönetici parolası hatalı." }).to_string();
+                    write_http_response(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "application/json; charset=utf-8",
+                        err_json.as_bytes(),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    let err_json = json!({
+                        "error": format!("Sunucuda parola doğrulanamadı: {err}")
+                    })
+                    .to_string();
+                    write_http_response(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        "application/json; charset=utf-8",
+                        err_json.as_bytes(),
+                    )
+                    .await?;
                 }
             }
-            write_http_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#)
-                .await?;
-            // Kiosk sürecini hafif gecikmeyle kapat (HTTP yanıtı ulaşsın)
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                if let Ok(mut g) = kiosk_child.lock() {
-                    if let Some(mut child) = g.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                }
-            });
         }
         ("GET", p) if p.starts_with("/media/") => {
             let file_name = &p["/media/".len()..];

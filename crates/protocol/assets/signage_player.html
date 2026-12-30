@@ -325,6 +325,94 @@
     }
 
     .hidden { display: none !important; }
+
+    .pw-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(2, 6, 23, 0.72);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .pw-modal-card {
+      width: min(440px, 94vw);
+      background: var(--surface-strong);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 26px;
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .pw-modal-title {
+      font-size: 21px;
+      font-weight: 800;
+    }
+    .pw-modal-desc {
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .pw-modal-input {
+      width: 100%;
+      padding: 14px 16px;
+      font-size: 18px;
+      border-radius: 12px;
+      border: 1.5px solid var(--border);
+      background: rgba(15, 23, 42, 0.55);
+      color: #f8fafc;
+      outline: none;
+    }
+    body.theme-light .pw-modal-input {
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    .pw-modal-input:focus {
+      border-color: var(--accent);
+    }
+    .pw-modal-error {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(239, 68, 68, 0.18);
+      border: 1px solid rgba(239, 68, 68, 0.55);
+      color: #fecaca;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    body.theme-light .pw-modal-error {
+      color: #b91c1c;
+    }
+    .pw-modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 4px;
+    }
+    .pw-btn {
+      padding: 12px 20px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .pw-btn-cancel {
+      background: rgba(148, 163, 184, 0.18);
+      color: var(--text);
+    }
+    .pw-btn-submit {
+      background: #dc2626;
+      color: #ffffff;
+      border-color: transparent;
+    }
+    .pw-btn-submit:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
   </style>
 </head>
 <body>
@@ -373,6 +461,19 @@
     </div>
   </footer>
 
+  <div id="pw-modal" class="pw-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pw-modal-title">
+    <form id="pw-modal-form" class="pw-modal-card" novalidate>
+      <div id="pw-modal-title" class="pw-modal-title">🔒 Teneffüs Panosunu Kapat</div>
+      <div class="pw-modal-desc">Panoyu kapatmak için yönetici parolasını girin.</div>
+      <input id="pw-modal-input" class="pw-modal-input" type="password" placeholder="Yönetici parolası" autocomplete="off">
+      <div id="pw-modal-error" class="pw-modal-error hidden"></div>
+      <div class="pw-modal-actions">
+        <button id="pw-modal-cancel" type="button" class="pw-btn pw-btn-cancel">İptal</button>
+        <button id="pw-modal-submit" type="submit" class="pw-btn pw-btn-submit">Doğrula ve Kapat</button>
+      </div>
+    </form>
+  </div>
+
   <script>
     (() => {
       "use strict";
@@ -401,6 +502,12 @@
         slideIndicator: document.getElementById("slide-indicator"),
         tickerBar: document.getElementById("ticker-bar"),
         tickerTrack: document.getElementById("ticker-track"),
+        pwModal: document.getElementById("pw-modal"),
+        pwForm: document.getElementById("pw-modal-form"),
+        pwInput: document.getElementById("pw-modal-input"),
+        pwError: document.getElementById("pw-modal-error"),
+        pwCancel: document.getElementById("pw-modal-cancel"),
+        pwSubmit: document.getElementById("pw-modal-submit"),
       };
 
       let currentState = null;
@@ -607,21 +714,71 @@
         }
       }
 
-      async function handleDismiss() {
+      function openDismissModal() {
         if (currentState && currentState.allow_teacher_dismiss === false) return;
         if (isPreview) {
           window.close();
           return;
         }
-        try {
-          await fetch("/api/local/dismiss", { method: "POST" });
-        } catch (_err) {}
-        window.close();
+        els.pwError.textContent = "";
+        els.pwError.classList.add("hidden");
+        els.pwInput.value = "";
+        els.pwModal.classList.remove("hidden");
+        setTimeout(() => els.pwInput.focus(), 40);
       }
 
-      els.dismissBtn.addEventListener("click", handleDismiss);
+      function closeDismissModal() {
+        els.pwModal.classList.add("hidden");
+        els.pwInput.value = "";
+      }
+
+      async function handleDismissSubmit(e) {
+        e.preventDefault();
+        const password = els.pwInput.value;
+        if (!password) {
+          els.pwError.textContent = "Lütfen yönetici parolasını girin.";
+          els.pwError.classList.remove("hidden");
+          els.pwInput.focus();
+          return;
+        }
+        els.pwSubmit.disabled = true;
+        els.pwError.classList.add("hidden");
+        try {
+          const resp = await fetch("/api/local/dismiss", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ password }),
+          });
+          if (resp.ok) {
+            window.close();
+            return;
+          }
+          const data = await resp.json().catch(() => ({}));
+          els.pwError.textContent = data.error || "Parola doğrulanamadı.";
+          els.pwError.classList.remove("hidden");
+          els.pwInput.select();
+        } catch (_err) {
+          els.pwError.textContent = "Ajan ile iletişim kurulamadı.";
+          els.pwError.classList.remove("hidden");
+        } finally {
+          els.pwSubmit.disabled = false;
+        }
+      }
+
+      els.dismissBtn.addEventListener("click", openDismissModal);
+      els.pwCancel.addEventListener("click", closeDismissModal);
+      els.pwForm.addEventListener("submit", handleDismissSubmit);
+      els.pwModal.addEventListener("click", (e) => {
+        if (e.target === els.pwModal) closeDismissModal();
+      });
       window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") handleDismiss();
+        if (e.key === "Escape") {
+          if (!els.pwModal.classList.contains("hidden")) {
+            closeDismissModal();
+          } else {
+            openDismissModal();
+          }
+        }
       });
 
       fetchState();
