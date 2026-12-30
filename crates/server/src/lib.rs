@@ -60,7 +60,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/announcements",
             get(api::list_announcements).post(api::create_announcement),
         )
-        .route("/api/announcements/{id}", get(api::get_announcement))
+        .route(
+            "/api/announcements/{id}",
+            get(api::get_announcement).delete(api::delete_announcement),
+        )
         .route(
             "/api/announcements/{id}/retry",
             post(api::retry_announcement),

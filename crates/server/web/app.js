@@ -191,6 +191,7 @@
 
     retryBtn: document.getElementById("retry-btn"),
     exportCsvBtn: document.getElementById("export-csv-btn"),
+    deleteAnnouncementBtn: document.getElementById("delete-announcement-btn"),
     announcementsList: document.getElementById("announcements-list"),
     noAnnouncementSelected: document.getElementById("no-announcement-selected"),
     announcementDetailContent: document.getElementById("announcement-detail-content"),
@@ -532,6 +533,8 @@
           renderRecentMessages();
         })
         .catch(() => {});
+    } else if (evt.type === "AnnouncementDeleted") {
+      removeAnnouncementLocally(evt.id);
     } else if (evt.type === "DeliveryUpdated") {
       if (evt.announcement_id === state.selectedAnnouncementId) {
         upsertDelivery(evt);
@@ -1924,6 +1927,7 @@
     dom.announcementDetailContent.classList.add("hidden");
     dom.retryBtn.disabled = true;
     dom.exportCsvBtn.disabled = true;
+    dom.deleteAnnouncementBtn.disabled = true;
   }
 
   function upsertDelivery(delivery) {
@@ -1957,6 +1961,7 @@
     )}`;
     dom.detailBody.textContent = ann.body;
     dom.exportCsvBtn.disabled = false;
+    dom.deleteAnnouncementBtn.disabled = false;
 
     renderDeliveriesTable();
   }
@@ -2085,6 +2090,47 @@
     window.location.assign(
       `/api/announcements/${encodeURIComponent(id)}/export.csv`
     );
+  }
+
+  function removeAnnouncementLocally(id) {
+    if (!id) return;
+    const wasSelected = state.selectedAnnouncementId === id;
+    state.announcements = state.announcements.filter((a) => a.id !== id);
+    renderAnnouncementsList();
+    if (wasSelected) {
+      if (state.announcements.length > 0) {
+        loadAnnouncementDetail(state.announcements[0].id);
+      } else {
+        clearAnnouncementDetail();
+      }
+    }
+    apiRequest("/api/messages/recent")
+      .then((recent) => {
+        state.recentMessages = Array.isArray(recent) ? recent : [];
+        renderRecentMessages();
+      })
+      .catch(() => {});
+  }
+
+  async function handleDeleteAnnouncement() {
+    const id = state.selectedAnnouncementId;
+    if (!id) return;
+    const confirmed = window.confirm(
+      "Bu duyuruyu ve tüm teslimat/cevap kayıtlarını kalıcı olarak silmek istediğinize emin misiniz?"
+    );
+    if (!confirmed) return;
+
+    dom.deleteAnnouncementBtn.disabled = true;
+    try {
+      await apiRequest(`/api/announcements/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      removeAnnouncementLocally(id);
+      showToast("Duyuru silindi.", "success");
+    } catch (err) {
+      showToast(err.message || "Duyuru silinemedi.", "error");
+      dom.deleteAnnouncementBtn.disabled = false;
+    }
   }
 
   /* ==================== MODALLAR ==================== */
@@ -2915,6 +2961,7 @@
 
     dom.retryBtn.addEventListener("click", handleRetryUnreachable);
     dom.exportCsvBtn.addEventListener("click", handleExportCsv);
+    dom.deleteAnnouncementBtn.addEventListener("click", handleDeleteAnnouncement);
 
     dom.renameForm.addEventListener("submit", handleRenameSubmit);
     dom.confirmDeleteBtn.addEventListener("click", handleDeleteConfirm);

@@ -298,6 +298,7 @@ pub struct ScreenshotMeta {
 pub enum UiEvent {
     BoardUpdated(BoardSummary),
     AnnouncementCreated(AnnouncementSummary),
+    AnnouncementDeleted { id: String },
     DeliveryUpdated(DeliveryRecord),
     VoiceStateChanged(VoiceState),
     FileTransferUpdated(FileTransferStatus),

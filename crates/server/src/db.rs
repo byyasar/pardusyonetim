@@ -472,6 +472,21 @@ impl Db {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Gönderilen duyuruyu ve ona bağlı teslimat kayıtlarını kalıcı olarak siler.
+    pub async fn delete_announcement(&self, announcement_id: &str) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM deliveries WHERE announcement_id = ?1")
+            .bind(announcement_id)
+            .execute(&mut *tx)
+            .await?;
+        let result = sqlx::query("DELETE FROM announcements WHERE id = ?1")
+            .bind(announcement_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Yeni duyuru ve hedef tahtalar için teslimat kayıtlarını varsayılan süreyle oluşturur.
     pub async fn create_announcement(
         &self,

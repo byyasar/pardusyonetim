@@ -554,6 +554,20 @@ pub async fn get_announcement(
     }))
 }
 
+/// `DELETE /api/announcements/{id}`
+pub async fn delete_announcement(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let deleted = state.db.delete_announcement(&id).await?;
+    if !deleted {
+        return Err(ApiError::NotFound("Duyuru bulunamadı.".to_string()));
+    }
+    state.broadcast_ui(UiEvent::AnnouncementDeleted { id });
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// `POST /api/announcements/{id}/retry`
 pub async fn retry_announcement(
     _admin: AuthenticatedAdmin,
