@@ -737,7 +737,7 @@ async fn test_duplicate_register_ignored_on_same_ws() {
 #[tokio::test]
 async fn test_send_to_agent_failure_marks_delivery_unreachable() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
-    db.upsert_board_on_register("board-dead", "12-C", "h-dead", "10.0.0.5", None, false)
+    db.upsert_board_on_register("board-dead", "12-C", "h-dead", "10.0.0.5", None, false, "0.1.0")
         .await
         .unwrap();
 

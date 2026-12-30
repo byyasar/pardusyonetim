@@ -577,6 +577,13 @@ textarea {
   color: var(--success);
 }
 
+.badge-version {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 .badge-important {
   background: var(--danger);
   color: #ffffff;

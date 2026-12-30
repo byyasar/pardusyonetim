@@ -1,0 +1,1 @@
+ALTER TABLE boards ADD COLUMN agent_version TEXT NOT NULL DEFAULT '';

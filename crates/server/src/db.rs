@@ -41,6 +41,7 @@ struct BoardRow {
     active_user: Option<String>,
     is_locked: bool,
     online: bool,
+    agent_version: String,
     last_seen_at: String,
     created_at: String,
 }
@@ -55,6 +56,7 @@ impl From<BoardRow> for BoardSummary {
             active_user: row.active_user,
             is_locked: row.is_locked,
             online: row.online,
+            agent_version: row.agent_version,
             last_seen_at: row.last_seen_at,
             created_at: row.created_at,
         }
@@ -161,20 +163,22 @@ impl Db {
         ip: &str,
         active_user: Option<&str>,
         is_locked: bool,
+        agent_version: &str,
     ) -> Result<BoardSummary, DbError> {
         let now = Utc::now().to_rfc3339();
         sqlx::query(
             r#"
             INSERT INTO boards (
-                id, name, hostname, ip, active_user, is_locked, online, last_seen_at, created_at
+                id, name, hostname, ip, active_user, is_locked, online, agent_version, last_seen_at, created_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?8)
             ON CONFLICT(id) DO UPDATE SET
                 hostname = excluded.hostname,
                 ip = excluded.ip,
                 active_user = excluded.active_user,
                 is_locked = excluded.is_locked,
                 online = 1,
+                agent_version = excluded.agent_version,
                 last_seen_at = excluded.last_seen_at
             "#,
         )
@@ -184,6 +188,7 @@ impl Db {
         .bind(ip)
         .bind(active_user)
         .bind(is_locked)
+        .bind(agent_version)
         .bind(&now)
         .execute(&self.pool)
         .await?;
@@ -248,7 +253,7 @@ impl Db {
     pub async fn list_boards(&self) -> Result<Vec<BoardSummary>, DbError> {
         let rows = sqlx::query_as::<_, BoardRow>(
             r#"
-            SELECT id, name, hostname, ip, active_user, is_locked, online, last_seen_at, created_at
+            SELECT id, name, hostname, ip, active_user, is_locked, online, agent_version, last_seen_at, created_at
             FROM boards
             ORDER BY online DESC, name ASC, id ASC
             "#,
@@ -263,7 +268,7 @@ impl Db {
     pub async fn get_board(&self, board_id: &str) -> Result<Option<BoardSummary>, DbError> {
         let row = sqlx::query_as::<_, BoardRow>(
             r#"
-            SELECT id, name, hostname, ip, active_user, is_locked, online, last_seen_at, created_at
+            SELECT id, name, hostname, ip, active_user, is_locked, online, agent_version, last_seen_at, created_at
             FROM boards
             WHERE id = ?1
             "#,
@@ -662,10 +667,12 @@ mod tests {
                 "192.168.1.10",
                 Some("ogretmen1"),
                 false,
+                "0.1.0",
             )
             .await
             .expect("ilk kayıt başarılı olmalı");
         assert_eq!(initial.name, "etap-10a");
+        assert_eq!(initial.agent_version, "0.1.0");
         assert!(initial.online);
 
         let renamed = db
@@ -683,6 +690,7 @@ mod tests {
                 "192.168.1.99",
                 Some("ogretmen2"),
                 true,
+                "0.1.2",
             )
             .await
             .expect("tekrar kayıt başarılı olmalı");
@@ -691,6 +699,7 @@ mod tests {
         assert_eq!(reregistered.hostname, "etap-10a-v2.local");
         assert_eq!(reregistered.ip, "192.168.1.99");
         assert_eq!(reregistered.active_user.as_deref(), Some("ogretmen2"));
+        assert_eq!(reregistered.agent_version, "0.1.2");
         assert!(reregistered.is_locked);
         assert!(reregistered.online);
     }
@@ -699,16 +708,16 @@ mod tests {
     async fn test_list_boards_orders_online_first() {
         let db = setup_db().await;
 
-        db.upsert_board_on_register("b1", "12-A", "h1", "10.0.0.1", None, false)
+        db.upsert_board_on_register("b1", "12-A", "h1", "10.0.0.1", None, false, "0.1.0")
             .await
             .unwrap();
-        db.upsert_board_on_register("b2", "9-A", "h2", "10.0.0.2", None, false)
+        db.upsert_board_on_register("b2", "9-A", "h2", "10.0.0.2", None, false, "0.1.0")
             .await
             .unwrap();
-        db.upsert_board_on_register("b3", "10-B", "h3", "10.0.0.3", None, false)
+        db.upsert_board_on_register("b3", "10-B", "h3", "10.0.0.3", None, false, "0.1.0")
             .await
             .unwrap();
-        db.upsert_board_on_register("b4", "11-C", "h4", "10.0.0.4", None, false)
+        db.upsert_board_on_register("b4", "11-C", "h4", "10.0.0.4", None, false, "0.1.0")
             .await
             .unwrap();
 
@@ -743,6 +752,7 @@ mod tests {
             "10.0.0.20",
             Some("ayse"),
             false,
+            "0.1.0",
         )
         .await
         .unwrap();
@@ -799,10 +809,10 @@ mod tests {
     async fn test_create_announcement_and_retry_unreachable() {
         let db = setup_db().await;
 
-        db.upsert_board_on_register("b-on", "10-A", "h-on", "10.0.0.1", None, false)
+        db.upsert_board_on_register("b-on", "10-A", "h-on", "10.0.0.1", None, false, "0.1.0")
             .await
             .unwrap();
-        db.upsert_board_on_register("b-off", "10-B", "h-off", "10.0.0.2", None, false)
+        db.upsert_board_on_register("b-off", "10-B", "h-off", "10.0.0.2", None, false, "0.1.0")
             .await
             .unwrap();
         db.set_board_offline("b-off").await.unwrap();
@@ -923,7 +933,7 @@ mod tests {
     async fn test_heartbeat_and_offline_helpers() {
         let db = setup_db().await;
 
-        db.upsert_board_on_register("b1", "9-A", "h1", "10.0.0.1", None, false)
+        db.upsert_board_on_register("b1", "9-A", "h1", "10.0.0.1", None, false, "0.1.0")
             .await
             .unwrap();
         let updated = db
@@ -949,7 +959,7 @@ mod tests {
     #[tokio::test]
     async fn test_update_delivery_result_clamps_reply_text() {
         let db = setup_db().await;
-        db.upsert_board_on_register("b1", "10-A", "h1", "10.0.0.1", None, false)
+        db.upsert_board_on_register("b1", "10-A", "h1", "10.0.0.1", None, false, "0.1.0")
             .await
             .unwrap();
         let (ann, _) = db

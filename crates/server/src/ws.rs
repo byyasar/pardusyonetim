@@ -144,6 +144,7 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                         &peer_ip,
                                         active_user.as_deref(),
                                         is_locked,
+                                        &agent_version,
                                     )
                                     .await
                                 {

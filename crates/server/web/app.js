@@ -481,6 +481,14 @@
       stateBadge.textContent = board.online ? "Açık" : "Kapalı";
       badges.appendChild(stateBadge);
 
+      if (board.agent_version) {
+        const verBadge = document.createElement("span");
+        verBadge.className = "badge badge-version";
+        verBadge.title = "Ajan sürümü";
+        verBadge.textContent = `v${board.agent_version}`;
+        badges.appendChild(verBadge);
+      }
+
       if (board.active_user) {
         const userBadge = document.createElement("span");
         userBadge.className = "badge badge-user";

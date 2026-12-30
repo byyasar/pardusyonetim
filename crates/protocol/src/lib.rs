@@ -212,6 +212,8 @@ pub struct BoardSummary {
     pub active_user: Option<String>,
     pub is_locked: bool,
     pub online: bool,
+    #[serde(default)]
+    pub agent_version: String,
     pub last_seen_at: String,
     pub created_at: String,
 }
@@ -405,6 +407,7 @@ mod tests {
                 active_user: Some("ayse".to_string()),
                 is_locked: false,
                 online: true,
+                agent_version: "0.1.2".to_string(),
                 last_seen_at: "2026-12-29T12:00:00Z".to_string(),
                 created_at: "2026-12-29T08:00:00Z".to_string(),
             }),
