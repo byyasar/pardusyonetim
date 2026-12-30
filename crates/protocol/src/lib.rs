@@ -224,6 +224,8 @@ pub struct AnnouncementSummary {
     pub reply_type: ReplyType,
     pub important: bool,
     pub quick_replies: Vec<String>,
+    #[serde(default)]
+    pub timeout_secs: u32,
     pub created_by: String,
     pub created_at: String,
 }
@@ -384,6 +386,7 @@ mod tests {
                 reply_type: ReplyType::AckOnly,
                 important: false,
                 quick_replies: vec![],
+                timeout_secs: 30,
                 created_by: "admin".to_string(),
                 created_at: "2026-12-29T12:00:00Z".to_string(),
             }),

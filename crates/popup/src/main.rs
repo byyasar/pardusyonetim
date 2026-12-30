@@ -489,6 +489,19 @@ impl PopupApp {
     }
 
     fn render_footer(&self, ui: &mut egui::Ui, accent: Color32) {
+        if self.state.is_unlimited() {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Süresiz duyuru")
+                            .font(FontId::proportional(15.0))
+                            .color(COLOR_MUTED),
+                    );
+                });
+            });
+            return;
+        }
+
         let remaining = self.state.remaining_secs().ceil() as u32;
         let progress = self.state.progress();
 

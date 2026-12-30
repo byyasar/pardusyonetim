@@ -1,0 +1,1 @@
+ALTER TABLE announcements ADD COLUMN timeout_secs INTEGER NOT NULL DEFAULT 30;

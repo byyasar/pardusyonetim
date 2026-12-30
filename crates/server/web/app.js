@@ -65,6 +65,8 @@
     announcementBody: document.getElementById("announcement-body"),
     charCounter: document.getElementById("char-counter"),
     announcementImportant: document.getElementById("announcement-important"),
+    announcementTimeoutSecs: document.getElementById("announcement-timeout-secs"),
+    timeoutSecsWrap: document.getElementById("timeout-secs-wrap"),
     editQuickRepliesBtn: document.getElementById("edit-quick-replies-btn"),
     quickRepliesPreview: document.getElementById("quick-replies-preview"),
     quickRepliesChips: document.getElementById("quick-replies-chips"),
@@ -571,6 +573,24 @@
     }
   }
 
+  function getSelectedDurationMode() {
+    const checked = dom.announcementForm.querySelector(
+      'input[name="duration_mode"]:checked'
+    );
+    return checked ? checked.value : "timed";
+  }
+
+  function syncDefaultTimeoutForReplyType() {
+    const replyType = getSelectedReplyType();
+    dom.announcementTimeoutSecs.value = replyType === "AckOnly" ? "30" : "300";
+  }
+
+  function updateDurationControls() {
+    const unlimited = getSelectedDurationMode() === "unlimited";
+    dom.announcementTimeoutSecs.disabled = unlimited;
+    dom.timeoutSecsWrap.classList.toggle("hidden", unlimited);
+  }
+
   function renderQuickRepliesPreview() {
     const replyType = getSelectedReplyType();
     if (replyType !== "FreeText") {
@@ -667,6 +687,16 @@
         ? state.quickReplies.filter((qr) => !state.disabledQuickReplies.has(qr))
         : null;
 
+    let timeoutSecs = 0;
+    if (getSelectedDurationMode() === "timed") {
+      const parsed = parseInt(dom.announcementTimeoutSecs.value, 10);
+      if (Number.isNaN(parsed) || parsed < 5 || parsed > 3600) {
+        showToast("Gösterim süresi 5 ile 3600 saniye arasında olmalıdır.", "error");
+        return;
+      }
+      timeoutSecs = parsed;
+    }
+
     dom.sendAnnouncementBtn.disabled = true;
     try {
       const result = await apiRequest("/api/announcements", {
@@ -677,6 +707,7 @@
           reply_type: replyType,
           important,
           quick_replies: activeQuickReplies,
+          timeout_secs: timeoutSecs,
         }),
       });
 
@@ -750,6 +781,13 @@
       typeBadge.className = "badge badge-neutral";
       typeBadge.textContent = REPLY_TYPE_LABELS[ann.reply_type] || ann.reply_type;
       top.appendChild(typeBadge);
+
+      if (ann.timeout_secs === 0) {
+        const unlimBadge = document.createElement("span");
+        unlimBadge.className = "badge badge-neutral";
+        unlimBadge.textContent = "Süresiz";
+        top.appendChild(unlimBadge);
+      }
 
       if (ann.important) {
         const impBadge = document.createElement("span");
@@ -1217,8 +1255,18 @@
     for (const radio of dom.announcementForm.querySelectorAll(
       'input[name="reply_type"]'
     )) {
-      radio.addEventListener("change", renderQuickRepliesPreview);
+      radio.addEventListener("change", () => {
+        syncDefaultTimeoutForReplyType();
+        renderQuickRepliesPreview();
+      });
     }
+
+    for (const radio of dom.announcementForm.querySelectorAll(
+      'input[name="duration_mode"]'
+    )) {
+      radio.addEventListener("change", updateDurationControls);
+    }
+    updateDurationControls();
 
     dom.announcementForm.addEventListener("submit", handleSendAnnouncement);
     dom.editQuickRepliesBtn.addEventListener("click", openQuickRepliesModal);

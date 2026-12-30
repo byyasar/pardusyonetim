@@ -602,38 +602,51 @@ unsafe fn paint_window(hwnd: HWND, hdc: HDC, data: &WinPopupData) {
         DT_LEFT | DT_WORDBREAK,
     );
 
-    // Alt geri sayım çubuğu
-    let bar_bg = RECT {
-        left: 20,
-        top: ch - 42,
-        right: cw - 20,
-        bottom: ch - 30,
-    };
-    fill_solid(hdc, &bar_bg, rgb(226, 232, 240));
-
-    let progress = data.state.progress().clamp(0.0, 1.0);
-    let bar_w = ((bar_bg.right - bar_bg.left) as f32 * progress) as i32;
-    if bar_w > 0 {
-        let bar_fg = RECT {
-            left: bar_bg.left,
-            top: bar_bg.top,
-            right: bar_bg.left + bar_w,
-            bottom: bar_bg.bottom,
+    // Alt geri sayım çubuğu (süresiz ise yalnızca bilgi metni gösterilir)
+    if data.state.is_unlimited() {
+        let mut rem_w = to_wide("Süresiz duyuru");
+        let mut rem_rc = RECT {
+            left: 20,
+            top: ch - 34,
+            right: cw - 20,
+            bottom: ch - 8,
         };
-        fill_solid(hdc, &bar_fg, accent);
-    }
+        windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, data.font_small as _);
+        SetTextColor(hdc, rgb(90, 102, 118));
+        DrawTextW(hdc, rem_w.as_mut_ptr(), -1, &mut rem_rc, DT_LEFT);
+    } else {
+        let bar_bg = RECT {
+            left: 20,
+            top: ch - 42,
+            right: cw - 20,
+            bottom: ch - 30,
+        };
+        fill_solid(hdc, &bar_bg, rgb(226, 232, 240));
 
-    let remaining = data.state.remaining_secs().ceil() as u32;
-    let mut rem_w = to_wide(&format!("Kalan süre: {remaining} sn"));
-    let mut rem_rc = RECT {
-        left: 20,
-        top: ch - 26,
-        right: cw - 20,
-        bottom: ch - 4,
-    };
-    windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, data.font_small as _);
-    SetTextColor(hdc, rgb(90, 102, 118));
-    DrawTextW(hdc, rem_w.as_mut_ptr(), -1, &mut rem_rc, DT_LEFT);
+        let progress = data.state.progress().clamp(0.0, 1.0);
+        let bar_w = ((bar_bg.right - bar_bg.left) as f32 * progress) as i32;
+        if bar_w > 0 {
+            let bar_fg = RECT {
+                left: bar_bg.left,
+                top: bar_bg.top,
+                right: bar_bg.left + bar_w,
+                bottom: bar_bg.bottom,
+            };
+            fill_solid(hdc, &bar_fg, accent);
+        }
+
+        let remaining = data.state.remaining_secs().ceil() as u32;
+        let mut rem_w = to_wide(&format!("Kalan süre: {remaining} sn"));
+        let mut rem_rc = RECT {
+            left: 20,
+            top: ch - 26,
+            right: cw - 20,
+            bottom: ch - 4,
+        };
+        windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, data.font_small as _);
+        SetTextColor(hdc, rgb(90, 102, 118));
+        DrawTextW(hdc, rem_w.as_mut_ptr(), -1, &mut rem_rc, DT_LEFT);
+    }
 
     let _ = DT_CALCRECT;
     windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, prev_font);

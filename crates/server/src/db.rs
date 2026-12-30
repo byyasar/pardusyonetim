@@ -68,6 +68,7 @@ struct AnnouncementRow {
     reply_type: String,
     important: bool,
     quick_replies_json: String,
+    timeout_secs: i64,
     created_by: String,
     created_at: String,
 }
@@ -84,6 +85,7 @@ impl TryFrom<AnnouncementRow> for AnnouncementSummary {
             reply_type,
             important: row.important,
             quick_replies,
+            timeout_secs: row.timeout_secs.max(0) as u32,
             created_by: row.created_by,
             created_at: row.created_at,
         })
@@ -302,13 +304,37 @@ impl Db {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Yeni duyuru ve hedef tahtalar için teslimat kayıtlarını tek transaction içinde oluşturur.
+    /// Yeni duyuru ve hedef tahtalar için teslimat kayıtlarını varsayılan süreyle oluşturur.
     pub async fn create_announcement(
         &self,
         body: &str,
         reply_type: ReplyType,
         important: bool,
         quick_replies: &[String],
+        created_by: &str,
+        targets: &[(String, bool)],
+    ) -> Result<(AnnouncementSummary, Vec<DeliveryRecord>), DbError> {
+        self.create_announcement_with_timeout(
+            body,
+            reply_type,
+            important,
+            quick_replies,
+            reply_type.default_timeout_secs(),
+            created_by,
+            targets,
+        )
+        .await
+    }
+
+    /// Yeni duyuru ve hedef tahtalar için teslimat kayıtlarını belirtilen süreyle (`0` = süresiz) oluşturur.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_announcement_with_timeout(
+        &self,
+        body: &str,
+        reply_type: ReplyType,
+        important: bool,
+        quick_replies: &[String],
+        timeout_secs: u32,
         created_by: &str,
         targets: &[(String, bool)],
     ) -> Result<(AnnouncementSummary, Vec<DeliveryRecord>), DbError> {
@@ -321,9 +347,9 @@ impl Db {
         sqlx::query(
             r#"
             INSERT INTO announcements (
-                id, body, reply_type, important, quick_replies_json, created_by, created_at
+                id, body, reply_type, important, quick_replies_json, timeout_secs, created_by, created_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             "#,
         )
         .bind(&id)
@@ -331,6 +357,7 @@ impl Db {
         .bind(reply_type.as_str())
         .bind(important)
         .bind(&quick_replies_json)
+        .bind(timeout_secs as i64)
         .bind(created_by)
         .bind(&now)
         .execute(&mut *tx)
@@ -387,6 +414,7 @@ impl Db {
             reply_type,
             important,
             quick_replies: quick_replies.to_vec(),
+            timeout_secs,
             created_by: created_by.to_string(),
             created_at: now,
         };
@@ -398,7 +426,7 @@ impl Db {
     pub async fn list_announcements(&self, limit: i64) -> Result<Vec<AnnouncementSummary>, DbError> {
         let rows = sqlx::query_as::<_, AnnouncementRow>(
             r#"
-            SELECT id, body, reply_type, important, quick_replies_json, created_by, created_at
+            SELECT id, body, reply_type, important, quick_replies_json, timeout_secs, created_by, created_at
             FROM announcements
             ORDER BY created_at DESC, rowid DESC
             LIMIT ?1
@@ -418,7 +446,7 @@ impl Db {
     ) -> Result<Option<(AnnouncementSummary, Vec<DeliveryRecord>)>, DbError> {
         let ann_row = sqlx::query_as::<_, AnnouncementRow>(
             r#"
-            SELECT id, body, reply_type, important, quick_replies_json, created_by, created_at
+            SELECT id, body, reply_type, important, quick_replies_json, timeout_secs, created_by, created_at
             FROM announcements
             WHERE id = ?1
             "#,

@@ -157,9 +157,8 @@ impl PopupRunner for ProcessPopupRunner {
 
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
-            let safety_timeout = Duration::from_secs(input.timeout_secs as u64 + 10);
 
-            let wait_result = tokio::time::timeout(safety_timeout, async {
+            let io_and_wait = async {
                 let read_stdout = async {
                     let mut buf = Vec::new();
                     if let Some(mut out) = stdout {
@@ -177,8 +176,15 @@ impl PopupRunner for ProcessPopupRunner {
                 let (stdout_buf, stderr_buf) = tokio::join!(read_stdout, read_stderr);
                 let status = child.wait().await;
                 (status, stdout_buf, stderr_buf)
-            })
-            .await;
+            };
+
+            // Süresiz (timeout_secs == 0) duyurularda güvenlik zaman aşımı uygulanmaz.
+            let wait_result = if input.timeout_secs == 0 {
+                Ok(io_and_wait.await)
+            } else {
+                let safety_timeout = Duration::from_secs(input.timeout_secs as u64 + 10);
+                tokio::time::timeout(safety_timeout, io_and_wait).await
+            };
 
             match wait_result {
                 Ok((Ok(exit_status), stdout_buf, stderr_buf)) => {

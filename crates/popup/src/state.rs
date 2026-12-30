@@ -22,9 +22,18 @@ impl PopupState {
         &self.input
     }
 
+    /// Duyurunun süresiz (`timeout_secs == 0`) olup olmadığını döndürür.
+    pub fn is_unlimited(&self) -> bool {
+        self.input.timeout_secs == 0
+    }
+
     /// Geçen toplam süreyi günceller; zaman aşımı dolduysa `TimedOut` sonucunu döndürür.
+    /// Süresiz (`timeout_secs == 0`) duyurularda asla zaman aşımı oluşmaz.
     pub fn tick(&mut self, elapsed_secs: f32) -> Option<PopupOutput> {
         self.elapsed_secs = elapsed_secs.max(0.0);
+        if self.is_unlimited() {
+            return None;
+        }
         if self.remaining_secs() <= 0.0 {
             Some(PopupOutput {
                 status: DeliveryStatus::TimedOut,
@@ -80,12 +89,11 @@ impl PopupState {
 
     /// Geri sayım çubuğu için `[0.0, 1.0]` aralığında kalan süre oranını döndürür.
     pub fn progress(&self) -> f32 {
-        let total = self.input.timeout_secs as f32;
-        if total <= 0.0 {
-            0.0
-        } else {
-            (self.remaining_secs() / total).clamp(0.0, 1.0)
+        if self.is_unlimited() {
+            return 1.0;
         }
+        let total = self.input.timeout_secs as f32;
+        (self.remaining_secs() / total).clamp(0.0, 1.0)
     }
 }
 
@@ -103,6 +111,15 @@ mod tests {
             quick_replies: vec!["Tamam".to_string(), "Geliyorum".to_string()],
             timeout_secs,
         }
+    }
+
+    #[test]
+    fn test_unlimited_popup_never_times_out() {
+        let mut state = PopupState::new(sample_input(ReplyType::AckOnly, 0));
+        assert!(state.is_unlimited());
+        assert_eq!(state.progress(), 1.0);
+        assert!(state.tick(0.0).is_none());
+        assert!(state.tick(99999.0).is_none());
     }
 
     #[test]

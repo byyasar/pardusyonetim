@@ -142,6 +142,32 @@
                 </div>
               </fieldset>
 
+              <fieldset class="reply-type-group">
+                <legend>Gösterim Süresi</legend>
+                <div class="radio-row">
+                  <label class="radio-chip">
+                    <input type="radio" name="duration_mode" value="timed" checked>
+                    <span>Süreli</span>
+                  </label>
+                  <label class="radio-chip">
+                    <input type="radio" name="duration_mode" value="unlimited">
+                    <span>Süresiz</span>
+                  </label>
+                  <div id="timeout-secs-wrap" class="timeout-input-wrap">
+                    <input
+                      id="announcement-timeout-secs"
+                      type="number"
+                      min="5"
+                      max="3600"
+                      value="30"
+                      class="timeout-input"
+                      aria-label="Süre (saniye)"
+                    >
+                    <span class="muted-text">sn</span>
+                  </div>
+                </div>
+              </fieldset>
+
               <div class="compose-side-controls">
                 <label class="checkbox-card" for="announcement-important">
                   <input id="announcement-important" type="checkbox">

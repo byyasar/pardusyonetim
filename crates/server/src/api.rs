@@ -86,6 +86,8 @@ pub struct CreateAnnouncementRequest {
     pub reply_type: ReplyType,
     pub important: bool,
     pub quick_replies: Option<Vec<String>>,
+    /// Gösterim süresi (saniye). `Some(0)` = süresiz, `None` = cevap türüne göre varsayılan (30 / 300 sn).
+    pub timeout_secs: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -255,6 +257,18 @@ pub async fn create_announcement(
         ReplyType::AckOnly | ReplyType::YesNo => Vec::new(),
     };
 
+    let timeout_secs = match req.timeout_secs {
+        Some(0) => 0,
+        Some(secs) if secs <= 3600 => secs,
+        Some(_) => {
+            return Err(ApiError::BadRequest(
+                "Gösterim süresi en fazla 3600 saniye olabilir (süresiz için 0 gönderin)."
+                    .to_string(),
+            ));
+        }
+        None => req.reply_type.default_timeout_secs(),
+    };
+
     let mut targets = Vec::with_capacity(unique_board_ids.len());
     for board_id in &unique_board_ids {
         let online = state.is_board_online(board_id).await;
@@ -263,17 +277,18 @@ pub async fn create_announcement(
 
     let (announcement, mut deliveries) = state
         .db
-        .create_announcement(
+        .create_announcement_with_timeout(
             &validated_body,
             req.reply_type,
             req.important,
             &quick_replies,
+            timeout_secs,
             &admin_user,
             &targets,
         )
         .await?;
 
-    let timeout_secs = announcement.reply_type.default_timeout_secs();
+    let timeout_secs = announcement.timeout_secs;
     for (board_id, is_online) in &targets {
         if *is_online {
             let sent = state
@@ -359,7 +374,7 @@ pub async fn retry_announcement(
         .mark_unreachable_for_retry(&id, &online_ids)
         .await?;
 
-    let timeout_secs = announcement.reply_type.default_timeout_secs();
+    let timeout_secs = announcement.timeout_secs;
     for delivery in &mut retried {
         let sent = state
             .send_to_agent(
