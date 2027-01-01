@@ -21,29 +21,40 @@ use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "windows"))]
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, ProgressBar, RichText,
+    self,
+    scroll_area::ScrollBarVisibility,
+    text::{LayoutJob, TextFormat},
+    Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, ProgressBar, RichText,
     ScrollArea, Stroke, TextEdit, Vec2, ViewportBuilder, ViewportCommand, WindowLevel,
 };
 #[cfg(not(target_os = "windows"))]
 use protocol::{DeliveryStatus, ReplyType, MAX_ANNOUNCEMENT_CHARS};
 
 #[cfg(not(target_os = "windows"))]
+use crate::layout::{compute_layout, PopupLayoutSpec, ScreenSize};
+#[cfg(not(target_os = "windows"))]
 use crate::state::PopupState;
 
 #[cfg(not(target_os = "windows"))]
-const COLOR_BG: Color32 = Color32::from_rgb(248, 250, 252);
+const COLOR_BG: Color32 = Color32::from_rgb(245, 248, 252);
 #[cfg(not(target_os = "windows"))]
 const COLOR_CARD: Color32 = Color32::WHITE;
 #[cfg(not(target_os = "windows"))]
-const COLOR_TEXT: Color32 = Color32::from_rgb(22, 28, 38);
+const COLOR_TEXT: Color32 = Color32::from_rgb(20, 27, 38);
 #[cfg(not(target_os = "windows"))]
-const COLOR_MUTED: Color32 = Color32::from_rgb(90, 102, 118);
+const COLOR_MUTED: Color32 = Color32::from_rgb(86, 99, 117);
+#[cfg(not(target_os = "windows"))]
+const COLOR_BORDER: Color32 = Color32::from_rgb(218, 226, 236);
 #[cfg(not(target_os = "windows"))]
 const COLOR_PRIMARY: Color32 = Color32::from_rgb(24, 90, 157);
+#[cfg(not(target_os = "windows"))]
+const COLOR_PRIMARY_BG: Color32 = Color32::from_rgb(235, 243, 252);
 #[cfg(not(target_os = "windows"))]
 const COLOR_IMPORTANT: Color32 = Color32::from_rgb(217, 56, 36);
 #[cfg(not(target_os = "windows"))]
 const COLOR_IMPORTANT_BG: Color32 = Color32::from_rgb(254, 242, 240);
+#[cfg(not(target_os = "windows"))]
+const COLOR_IMPORTANT_BORDER: Color32 = Color32::from_rgb(245, 183, 177);
 #[cfg(not(target_os = "windows"))]
 const COLOR_SUCCESS: Color32 = Color32::from_rgb(26, 135, 84);
 #[cfg(not(target_os = "windows"))]
@@ -88,10 +99,13 @@ fn run_egui_popup(input: PopupInput) -> PopupOutput {
         "ETAP MYS — Duyuru"
     };
 
-    let initial_size = match input.reply_type {
-        ReplyType::FreeText => Vec2::new(680.0, 460.0),
-        ReplyType::AckOnly | ReplyType::YesNo => Vec2::new(640.0, 340.0),
-    };
+    let initial_layout = compute_layout(
+        &input,
+        ScreenSize {
+            width: 1366.0,
+            height: 768.0,
+        },
+    );
 
     let output_slot: Arc<Mutex<Option<PopupOutput>>> = Arc::new(Mutex::new(None));
     let output_for_app = Arc::clone(&output_slot);
@@ -100,8 +114,9 @@ fn run_egui_popup(input: PopupInput) -> PopupOutput {
         centered: true,
         viewport: ViewportBuilder::default()
             .with_title(window_title)
-            .with_inner_size(initial_size)
-            .with_min_inner_size(Vec2::new(480.0, 280.0))
+            .with_inner_size(Vec2::new(initial_layout.window_w, initial_layout.window_h))
+            .with_min_inner_size(Vec2::new(initial_layout.min_w, initial_layout.min_h))
+            .with_resizable(true)
             .with_window_level(WindowLevel::AlwaysOnTop),
         ..Default::default()
     };
@@ -111,7 +126,11 @@ fn run_egui_popup(input: PopupInput) -> PopupOutput {
         native_options,
         Box::new(move |cc| {
             configure_visuals(&cc.egui_ctx);
-            Ok(Box::new(PopupApp::new(input, output_for_app)))
+            Ok(Box::new(PopupApp::new(
+                input,
+                initial_layout,
+                output_for_app,
+            )))
         }),
     );
 
@@ -162,6 +181,8 @@ fn configure_visuals(ctx: &egui::Context) {
 #[cfg(not(target_os = "windows"))]
 struct PopupApp {
     state: PopupState,
+    layout: PopupLayoutSpec,
+    fitted_to_monitor: bool,
     started_at: Instant,
     reply_draft: String,
     output_slot: Arc<Mutex<Option<PopupOutput>>>,
@@ -170,13 +191,48 @@ struct PopupApp {
 
 #[cfg(not(target_os = "windows"))]
 impl PopupApp {
-    fn new(input: PopupInput, output_slot: Arc<Mutex<Option<PopupOutput>>>) -> Self {
+    fn new(
+        input: PopupInput,
+        layout: PopupLayoutSpec,
+        output_slot: Arc<Mutex<Option<PopupOutput>>>,
+    ) -> Self {
         Self {
             state: PopupState::new(input),
+            layout,
+            fitted_to_monitor: false,
             started_at: Instant::now(),
             reply_draft: String::new(),
             output_slot,
             closing: false,
+        }
+    }
+
+    fn fit_to_monitor_once(&mut self, ctx: &egui::Context) {
+        if self.fitted_to_monitor {
+            return;
+        }
+        if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
+            if monitor.x > 0.0 && monitor.y > 0.0 {
+                let spec = compute_layout(
+                    self.state.input(),
+                    ScreenSize {
+                        width: monitor.x,
+                        height: monitor.y,
+                    },
+                );
+                self.layout = spec;
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
+                    spec.min_w, spec.min_h,
+                )));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                    spec.window_w,
+                    spec.window_h,
+                )));
+                let pos_x = ((monitor.x - spec.window_w) * 0.5).max(0.0);
+                let pos_y = ((monitor.y - spec.window_h) * 0.5).max(0.0);
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(pos_x, pos_y)));
+                self.fitted_to_monitor = true;
+            }
         }
     }
 
@@ -212,6 +268,9 @@ impl eframe::App for PopupApp {
             return;
         }
 
+        // İlk karede gerçek monitör çözünürlüğüne göre pencereyi bir kez ölçekle ve ortala.
+        self.fit_to_monitor_once(ctx);
+
         // Geri sayımı fare/dokunma hareketi olmasa da akıcı biçimde güncelle.
         let elapsed = self.started_at.elapsed().as_secs_f32();
         if let Some(timed_out) = self.state.tick(elapsed) {
@@ -222,41 +281,73 @@ impl eframe::App for PopupApp {
 
         let important = self.state.input().important;
         let accent = self.accent_color();
-        let border_width = if important { 4.0_f32 } else { 2.0_f32 };
+        let banner_fill = if important {
+            COLOR_IMPORTANT_BG
+        } else {
+            COLOR_PRIMARY_BG
+        };
 
-        let footer_frame = Frame::NONE
-            .fill(COLOR_BG)
-            .stroke(Stroke::new(border_width, accent))
+        // 1. ÜST PANEL (Sabit Başlık Şeridi)
+        let header_frame = Frame::NONE
+            .fill(banner_fill)
             .inner_margin(Margin {
-                left: 18,
-                right: 18,
-                top: 10,
+                left: 20,
+                right: 20,
+                top: 14,
                 bottom: 14,
             });
 
-        egui::TopBottomPanel::bottom("countdown_bar")
-            .frame(footer_frame)
+        egui::TopBottomPanel::top("popup_header")
+            .frame(header_frame)
+            .show_separator_line(false)
             .show(ctx, |ui| {
+                // Üst vurgu şeridi
+                let rect = ui.max_rect();
+                let bar_h = if important { 4.0 } else { 3.0 };
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(rect.left() - 20.0, rect.top() - 14.0),
+                        egui::pos2(rect.right() + 20.0, rect.top() - 14.0 + bar_h),
+                    ),
+                    0.0,
+                    accent,
+                );
+                self.render_header(ui, ctx, important, accent);
+            });
+
+        // 2. ALT PANEL (Sabit Aksiyonlar + Geri Sayım Çubuğu)
+        let footer_frame = Frame::NONE
+            .fill(COLOR_BG)
+            .inner_margin(Margin {
+                left: 20,
+                right: 20,
+                top: 12,
+                bottom: 16,
+            });
+
+        egui::TopBottomPanel::bottom("popup_footer")
+            .frame(footer_frame)
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                self.render_actions(ui, ctx);
+                ui.add_space(10.0);
                 self.render_footer(ui, accent);
             });
 
-        let outer_frame = Frame::NONE
+        // 3. ORTA ALAN (Esnek Mesaj Kartı + Tek Dikey Kaydırma)
+        let body_outer_frame = Frame::NONE
             .fill(COLOR_BG)
-            .stroke(Stroke::new(border_width, accent))
-            .inner_margin(Margin::same(18));
+            .inner_margin(Margin {
+                left: 20,
+                right: 20,
+                top: 14,
+                bottom: 14,
+            });
 
         egui::CentralPanel::default()
-            .frame(outer_frame)
+            .frame(body_outer_frame)
             .show(ctx, |ui| {
-                self.render_header(ui, ctx, important, accent);
-                ui.add_space(14.0);
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.render_body_card(ui, important);
-                        ui.add_space(16.0);
-                        self.render_actions(ui, ctx);
-                    });
+                self.render_body_card(ui, important);
             });
     }
 }
@@ -270,108 +361,119 @@ impl PopupApp {
         important: bool,
         accent: Color32,
     ) {
-        let banner_fill = if important {
-            COLOR_IMPORTANT_BG
-        } else {
-            Color32::from_rgb(235, 243, 252)
-        };
-
-        Frame::NONE
-            .fill(banner_fill)
-            .corner_radius(CornerRadius::same(10))
-            .stroke(Stroke::new(1.5_f32, accent))
-            .inner_margin(Margin::symmetric(14, 10))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if important {
-                        Frame::NONE
-                            .fill(COLOR_IMPORTANT)
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 4))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("⚠ ÖNEMLİ")
-                                        .font(FontId::proportional(16.0))
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                );
-                            });
-                        ui.add_space(8.0);
-                    }
-
-                    ui.label(
-                        RichText::new("ETAP MYS — Okul Duyurusu")
-                            .font(FontId::proportional(19.0))
-                            .strong()
-                            .color(accent),
-                    );
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close_btn = egui::Button::new(
-                            RichText::new("✕")
-                                .font(FontId::proportional(20.0))
+        ui.horizontal(|ui| {
+            if important {
+                Frame::NONE
+                    .fill(COLOR_IMPORTANT)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("⚠ ÖNEMLİ")
+                                .font(FontId::proportional(self.layout.meta_font_size + 1.0))
                                 .strong()
-                                .color(COLOR_TEXT),
-                        )
-                        .min_size(Vec2::new(44.0, 40.0))
-                        .fill(COLOR_CARD)
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)))
-                        .corner_radius(CornerRadius::same(8));
-
-                        if ui.add(close_btn).on_hover_text("Kapat").clicked() {
-                            let output = self.state.dismiss();
-                            self.finish_with(ctx, output);
-                        }
+                                .color(Color32::WHITE),
+                        );
                     });
-                });
+                ui.add_space(10.0);
+            }
+
+            ui.label(
+                RichText::new("ETAP MYS — Okul Duyurusu")
+                    .font(FontId::proportional(self.layout.header_font_size))
+                    .strong()
+                    .color(accent),
+            );
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close_btn = egui::Button::new(
+                    RichText::new("✕")
+                        .font(FontId::proportional(19.0))
+                        .strong()
+                        .color(COLOR_TEXT),
+                )
+                .min_size(Vec2::new(42.0, 38.0))
+                .fill(COLOR_CARD)
+                .stroke(Stroke::new(1.0_f32, COLOR_BORDER))
+                .corner_radius(CornerRadius::same(8));
+
+                if ui.add(close_btn).on_hover_text("Kapat").clicked() {
+                    let output = self.state.dismiss();
+                    self.finish_with(ctx, output);
+                }
             });
+        });
     }
 
     fn render_body_card(&self, ui: &mut egui::Ui, important: bool) {
         let border = if important {
-            Color32::from_rgb(245, 183, 177)
+            COLOR_IMPORTANT_BORDER
         } else {
-            Color32::from_rgb(218, 226, 236)
+            COLOR_BORDER
         };
 
-        let body_max_height = match self.state.input().reply_type {
-            ReplyType::FreeText => 145.0,
-            ReplyType::AckOnly | ReplyType::YesNo => 150.0,
-        };
-
+        let avail_size = ui.available_size();
         Frame::NONE
             .fill(COLOR_CARD)
             .corner_radius(CornerRadius::same(12))
-            .stroke(Stroke::new(1.0_f32, border))
-            .inner_margin(Margin::same(18))
+            .stroke(Stroke::new(1.25_f32, border))
+            .inner_margin(Margin::symmetric(22, 18))
             .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.set_min_height(96.0);
+                ui.set_min_size(Vec2::new(
+                    (avail_size.x - 44.0).max(120.0),
+                    (avail_size.y - 36.0).max(80.0),
+                ));
+
                 ScrollArea::vertical()
-                    .max_height(body_max_height)
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&self.state.input().body)
-                                    .font(FontId::proportional(23.0))
-                                    .color(COLOR_TEXT),
-                            )
-                            .wrap(),
-                        );
+                        let normalized = self
+                            .state
+                            .input()
+                            .body
+                            .replace("\r\n", "\n")
+                            .replace('\r', "\n");
+                        let paragraphs: Vec<&str> = normalized.split('\n').collect();
+                        let para_gap = (self.layout.body_line_height * 0.42).round();
+
+                        for (idx, para) in paragraphs.iter().enumerate() {
+                            if para.is_empty() {
+                                ui.add_space(para_gap);
+                                continue;
+                            }
+                            let mut job = LayoutJob::default();
+                            job.wrap.max_width = ui.available_width();
+                            job.append(
+                                para,
+                                0.0,
+                                TextFormat {
+                                    font_id: FontId::proportional(self.layout.body_font_size),
+                                    color: COLOR_TEXT,
+                                    line_height: Some(self.layout.body_line_height),
+                                    ..Default::default()
+                                },
+                            );
+                            ui.add(egui::Label::new(job).wrap());
+                            if idx + 1 < paragraphs.len() {
+                                ui.add_space(para_gap);
+                            }
+                        }
                     });
             });
     }
 
     fn render_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let btn_font = self.layout.button_font_size;
         match self.state.input().reply_type {
             ReplyType::AckOnly => {
                 let ack_btn = egui::Button::new(
                     RichText::new("Tamam, okudum")
-                        .font(FontId::proportional(20.0))
+                        .font(FontId::proportional(btn_font))
                         .strong()
                         .color(Color32::WHITE),
                 )
-                .min_size(Vec2::new(ui.available_width(), 54.0))
+                .min_size(Vec2::new(ui.available_width(), 52.0))
                 .fill(self.accent_color())
                 .corner_radius(CornerRadius::same(10));
 
@@ -386,11 +488,11 @@ impl PopupApp {
                 ui.horizontal(|ui| {
                     let yes_btn = egui::Button::new(
                         RichText::new("Evet")
-                            .font(FontId::proportional(21.0))
+                            .font(FontId::proportional(btn_font))
                             .strong()
                             .color(Color32::WHITE),
                     )
-                    .min_size(Vec2::new(half_width, 56.0))
+                    .min_size(Vec2::new(half_width, 52.0))
                     .fill(COLOR_SUCCESS)
                     .corner_radius(CornerRadius::same(10));
 
@@ -403,11 +505,11 @@ impl PopupApp {
 
                     let no_btn = egui::Button::new(
                         RichText::new("Hayır")
-                            .font(FontId::proportional(21.0))
+                            .font(FontId::proportional(btn_font))
                             .strong()
                             .color(Color32::WHITE),
                     )
-                    .min_size(Vec2::new(half_width, 56.0))
+                    .min_size(Vec2::new(half_width, 52.0))
                     .fill(COLOR_DANGER)
                     .corner_radius(CornerRadius::same(10));
 
@@ -421,15 +523,15 @@ impl PopupApp {
                 let quick_replies = self.state.input().quick_replies.clone();
                 if !quick_replies.is_empty() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
                         for quick in quick_replies {
                             let btn = egui::Button::new(
                                 RichText::new(&quick)
-                                    .font(FontId::proportional(18.0))
+                                    .font(FontId::proportional(btn_font - 2.0))
                                     .strong()
                                     .color(COLOR_TEXT),
                             )
-                            .min_size(Vec2::new(110.0, 48.0))
+                            .min_size(Vec2::new(110.0, 44.0))
                             .fill(COLOR_NEUTRAL_BTN)
                             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(196, 208, 222)))
                             .corner_radius(CornerRadius::same(10));
@@ -441,22 +543,22 @@ impl PopupApp {
                             }
                         }
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
                 }
 
                 let send_width = 136.0;
                 let gap = 10.0;
-                let input_width = (ui.available_width() - send_width - gap).max(180.0);
+                let input_width = (ui.available_width() - send_width - gap).max(160.0);
                 let can_send = !self.reply_draft.trim().is_empty();
 
                 ui.horizontal(|ui| {
                     let response = ui.add_sized(
-                        Vec2::new(input_width, 50.0),
+                        Vec2::new(input_width, 48.0),
                         TextEdit::singleline(&mut self.reply_draft)
                             .char_limit(MAX_ANNOUNCEMENT_CHARS)
-                            .font(FontId::proportional(19.0))
+                            .font(FontId::proportional(btn_font - 1.0))
                             .hint_text("Cevabınızı yazın...")
-                            .margin(Margin::symmetric(12, 12)),
+                            .margin(Margin::symmetric(12, 11)),
                     );
 
                     let enter_pressed =
@@ -466,11 +568,11 @@ impl PopupApp {
 
                     let send_btn = egui::Button::new(
                         RichText::new("Gönder")
-                            .font(FontId::proportional(19.0))
+                            .font(FontId::proportional(btn_font - 1.0))
                             .strong()
                             .color(Color32::WHITE),
                     )
-                    .min_size(Vec2::new(send_width, 50.0))
+                    .min_size(Vec2::new(send_width, 48.0))
                     .fill(if can_send {
                         self.accent_color()
                     } else {
@@ -491,12 +593,13 @@ impl PopupApp {
     }
 
     fn render_footer(&self, ui: &mut egui::Ui, accent: Color32) {
+        let meta_font = self.layout.meta_font_size;
         if self.state.is_unlimited() {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new("Süresiz duyuru")
-                            .font(FontId::proportional(15.0))
+                            .font(FontId::proportional(meta_font))
                             .color(COLOR_MUTED),
                     );
                 });
@@ -509,16 +612,16 @@ impl PopupApp {
 
         ui.add(
             ProgressBar::new(progress)
-                .desired_height(10.0)
+                .desired_height(8.0)
                 .fill(accent)
-                .corner_radius(CornerRadius::same(5)),
+                .corner_radius(CornerRadius::same(4)),
         );
-        ui.add_space(6.0);
+        ui.add_space(5.0);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("Kalan süre: {remaining} sn"))
-                        .font(FontId::proportional(15.0))
+                        .font(FontId::proportional(meta_font))
                         .color(COLOR_MUTED),
                 );
             });
