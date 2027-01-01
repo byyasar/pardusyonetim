@@ -24,6 +24,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 const HEARTBEAT_INTERVAL_SECS: u64 = 15;
+const WS_CONNECT_TIMEOUT_SECS: u64 = 6;
+const WS_DEAD_PEER_TIMEOUT_SECS: u64 = 35;
 const MIN_BACKOFF_MS: u64 = 1_000;
 const MAX_BACKOFF_MS: u64 = 30_000;
 
@@ -309,11 +311,11 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         vnc_manager.stop_all();
         tray.update(|s| s.connected = false);
 
-        // Mevcut sunucuya 2 kez üst üste bağlanılamazsa (ve sonrasında her 3 denemede bir)
+        // Mevcut sunucuya bağlanılamadığında (ilk denemede hemen, ardından her 2 denemede bir)
         // yerel ağda UDP broadcast ile yeni sunucu IP'sini otomatik ara.
-        if attempt >= 1 && (attempt == 1 || attempt % 3 == 0) {
+        if attempt == 0 || attempt % 2 == 0 {
             tray.update(|s| s.last_note = Some("Sunucu aranıyor...".to_string()));
-            if attempt == 1 || attempt % 6 == 0 {
+            if attempt == 0 || attempt % 4 == 0 {
                 tray.notify_balloon(
                     "ETAP MYS — Sunucu Aranıyor",
                     "Sunucuya ulaşılamıyor, yerel ağda yeni sunucu aranıyor...",
@@ -629,9 +631,13 @@ async fn connect_and_run(
         .map_err(|e| format!("Geçersiz Authorization başlığı: {e}"))?;
     request.headers_mut().insert("Authorization", auth_value);
 
-    let (ws_stream, _response) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|e| format!("WebSocket bağlantı hatası: {e}"))?;
+    let (ws_stream, _response) = tokio::time::timeout(
+        Duration::from_secs(WS_CONNECT_TIMEOUT_SECS),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| format!("WebSocket bağlantı zaman aşımı ({WS_CONNECT_TIMEOUT_SECS} sn)"))?
+    .map_err(|e| format!("WebSocket bağlantı hatası: {e}"))?;
 
     info!(
         server_url = %config.server_url,
@@ -672,6 +678,8 @@ async fn connect_and_run(
     // İlk anlık tick'i tüket
     heartbeat.tick().await;
 
+    let mut last_server_activity = tokio::time::Instant::now();
+
     loop {
         tokio::select! {
             _ = reconnect_notify.notified() => {
@@ -679,6 +687,11 @@ async fn connect_and_run(
                 break;
             }
             _ = heartbeat.tick() => {
+                // Yarı-açık (half-open) TCP tespiti: sunucudan 35 sn'dir Pong/mesaj gelmediyse düşür
+                if last_server_activity.elapsed() >= Duration::from_secs(WS_DEAD_PEER_TIMEOUT_SECS) {
+                    warn!("Sunucudan {} saniyedir yanıt alınamadı (yarı-açık bağlantı), yeniden bağlanılıyor.", WS_DEAD_PEER_TIMEOUT_SECS);
+                    break;
+                }
                 let session = detect_session(config);
                 let hb = AgentToServer::Heartbeat {
                     active_user: session.active_user,
@@ -686,6 +699,11 @@ async fn connect_and_run(
                 };
                 if let Err(err) = send_agent_message(&mut ws_tx, &hb).await {
                     warn!("Heartbeat gönderilemedi: {err}");
+                    break;
+                }
+                // Sunucunun canlı olduğunu doğrulamak için WebSocket Ping gönder (otomatik Pong döner)
+                if ws_tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    warn!("WebSocket Ping gönderilemedi, bağlantı kapatılıyor.");
                     break;
                 }
             }
@@ -700,6 +718,7 @@ async fn connect_and_run(
                 let Some(frame) = incoming else {
                     break;
                 };
+                last_server_activity = tokio::time::Instant::now();
                 match frame {
                     Ok(Message::Text(text)) => {
                         match serde_json::from_str::<ServerToAgent>(&text) {
