@@ -6,6 +6,7 @@
 //! veya zaman aşımı sonucunda `stdout`'a tek satır `PopupOutput` JSON yazar.
 
 mod audio;
+mod layout;
 mod state;
 #[cfg(target_os = "windows")]
 mod win32_ui;
