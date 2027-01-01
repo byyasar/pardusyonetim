@@ -346,6 +346,7 @@ fn test_detect_session_simulation_flags() {
         popup_bin: PathBuf::from("popup"),
         simulate_locked: false,
         simulate_no_session: false,
+        vnc_addr: "127.0.0.1:5900".to_string(),
     };
 
     let no_session_cfg = AgentConfig {

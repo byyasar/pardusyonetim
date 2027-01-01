@@ -44,6 +44,10 @@ pub struct CliArgs {
     /// Aktif kullanıcı oturumu yok durumunu simüle eder.
     #[arg(long, default_value_t = false)]
     pub simulate_no_session: bool,
+
+    /// Windows (veya harici VNC sunucusu) için yerel VNC TCP adresi.
+    #[arg(long, env = "VNC_ADDR", default_value = "127.0.0.1:5900")]
+    pub vnc_addr: String,
 }
 
 /// Çözümlenmiş tahta ajanı çalışma zamanı yapılandırması.
@@ -58,6 +62,7 @@ pub struct AgentConfig {
     pub popup_bin: PathBuf,
     pub simulate_locked: bool,
     pub simulate_no_session: bool,
+    pub vnc_addr: String,
 }
 
 impl AgentConfig {
@@ -104,6 +109,7 @@ impl AgentConfig {
             popup_bin,
             simulate_locked: args.simulate_locked,
             simulate_no_session: args.simulate_no_session,
+            vnc_addr: args.vnc_addr,
         }
     }
 }

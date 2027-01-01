@@ -35,6 +35,7 @@ async fn main() {
         std::process::exit(1);
     }
 
+    let discovery_cfg = config.clone();
     let state = Arc::new(AppState::new(db, config));
     let app = build_router(state);
 
@@ -46,6 +47,7 @@ async fn main() {
         }
     };
 
+    server::discovery::spawn_discovery_responder(discovery_cfg);
     info!("ETAP MYS merkezi sunucu http://{bind_addr} adresinde dinliyor");
 
     if let Err(err) = axum::serve(

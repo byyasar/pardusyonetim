@@ -67,11 +67,43 @@ pub struct LoginRequest {
 #[derive(Debug, Serialize)]
 pub struct UserResponse {
     pub username: String,
+    pub server_ip: Option<String>,
+    pub server_port: u16,
+}
+
+fn detect_local_ipv4() -> Option<String> {
+    for probe in ["8.8.8.8:80", "192.168.1.1:80", "10.0.0.1:80"] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(probe).is_ok() {
+                if let Ok(local) = sock.local_addr() {
+                    let ip = local.ip();
+                    if !ip.is_loopback() && !ip.is_unspecified() {
+                        return Some(ip.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_bind_port(bind_addr: &str) -> u16 {
+    bind_addr
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .unwrap_or(8080)
 }
 
 #[derive(Debug, Deserialize)]
 pub struct RenameBoardRequest {
     pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateBoardNetworkRequest {
+    pub mac_address: Option<String>,
+    pub broadcast_ip: Option<String>,
+    pub subnet_cidr: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,6 +210,8 @@ pub async fn login(
         headers,
         Json(UserResponse {
             username: state.config.admin_user.clone(),
+            server_ip: detect_local_ipv4(),
+            server_port: extract_bind_port(&state.config.bind_addr),
         }),
     )
         .into_response())
@@ -203,8 +237,15 @@ pub async fn logout(
 }
 
 /// `GET /api/me`
-pub async fn me(AuthenticatedAdmin(username): AuthenticatedAdmin) -> Json<UserResponse> {
-    Json(UserResponse { username })
+pub async fn me(
+    AuthenticatedAdmin(username): AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Json<UserResponse> {
+    Json(UserResponse {
+        username,
+        server_ip: detect_local_ipv4(),
+        server_port: extract_bind_port(&state.config.bind_addr),
+    })
 }
 
 /// `GET /api/boards`
@@ -236,6 +277,55 @@ pub async fn rename_board(
     let updated = state
         .db
         .rename_board(&id, trimmed)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Tahta bulunamadı.".to_string()))?;
+
+    state.broadcast_ui(UiEvent::BoardUpdated(updated.clone()));
+    Ok(Json(updated))
+}
+
+/// `PATCH /api/boards/{id}/network`
+pub async fn update_board_network(
+    _admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateBoardNetworkRequest>,
+) -> Result<Json<BoardSummary>, ApiError> {
+    let mac_address = match req.mac_address.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => Some(protocol::normalize_mac_address(raw)?),
+    };
+
+    let broadcast_ip = match req.broadcast_ip.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => {
+            raw.parse::<std::net::Ipv4Addr>().map_err(|_| {
+                ApiError::BadRequest(format!("Geçersiz broadcast IPv4 adresi: {raw}"))
+            })?;
+            Some(raw.to_string())
+        }
+    };
+
+    let subnet_cidr = match req.subnet_cidr.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => {
+            if raw.chars().count() > 32 {
+                return Err(ApiError::BadRequest(
+                    "Alt ağ (CIDR) bilgisi çok uzun.".to_string(),
+                ));
+            }
+            Some(raw.to_string())
+        }
+    };
+
+    let updated = state
+        .db
+        .update_board_network(
+            &id,
+            mac_address.as_deref(),
+            broadcast_ip.as_deref(),
+            subnet_cidr.as_deref(),
+        )
         .await?
         .ok_or_else(|| ApiError::NotFound("Tahta bulunamadı.".to_string()))?;
 

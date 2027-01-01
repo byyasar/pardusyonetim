@@ -2,11 +2,14 @@
 
 use crate::break_board::BreakBoardManager;
 use crate::config::AgentConfig;
+use crate::device_control::DeviceControlManager;
 use crate::lockscreen::LockscreenManager;
+use crate::network::{detect_primary_network, send_local_wol};
 use crate::popup_runner::{AnnouncementQueue, PopupRunner, ProcessPopupRunner};
 use crate::session::detect_session;
 use crate::tray::{spawn_tray, TrayCommand, TrayHandle};
 use crate::updater;
+use crate::vnc_tunnel::VncTunnelManager;
 use crate::voice_player::VoicePlayer;
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
@@ -266,6 +269,8 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         outgoing_tx.clone(),
     );
     let voice_player = VoicePlayer::new();
+    let device_control = DeviceControlManager::new();
+    let vnc_manager = VncTunnelManager::new();
     let mut pending_outgoing: Option<AgentToServer> = None;
     let mut attempt: u32 = 0;
 
@@ -278,6 +283,8 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
             &active_cfg,
             &queue,
             &voice_player,
+            &device_control,
+            &vnc_manager,
             &tray,
             &outgoing_tx,
             &mut outgoing_rx,
@@ -297,7 +304,41 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         }
 
         voice_player.stop_all();
+        vnc_manager.stop_all();
         tray.update(|s| s.connected = false);
+
+        // Mevcut sunucuya 2 kez üst üste bağlanılamazsa (ve sonrasında her 3 denemede bir)
+        // yerel ağda UDP broadcast ile yeni sunucu IP'sini otomatik ara.
+        if attempt >= 1 && (attempt == 1 || attempt % 3 == 0) {
+            if let Some(discovered_url) =
+                crate::discovery::discover_server_ws_url(&config.token, Duration::from_millis(2500))
+                    .await
+            {
+                let current_url = live_server_url
+                    .read()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|_| config.server_url.clone());
+                if discovered_url != current_url {
+                    info!(
+                        old_url = %current_url,
+                        new_url = %discovered_url,
+                        "Sunucu IP değişikliği otomatik tespit edildi, yeni adrese geçiliyor"
+                    );
+                    if let Err(err) = crate::config::persist_server_url(&discovered_url) {
+                        warn!("Keşfedilen sunucu adresi diske yazılamadı: {err}");
+                    }
+                    if let Ok(mut guard) = live_server_url.write() {
+                        *guard = discovered_url.clone();
+                    }
+                    tray.update(|s| {
+                        s.server_url = discovered_url;
+                        s.last_note = Some("Sunucu otomatik bulundu".to_string());
+                    });
+                    attempt = 0;
+                    continue;
+                }
+            }
+        }
 
         let delay = backoff_delay(attempt);
         info!(delay_ms = delay.as_millis() as u64, "Yeniden bağlantı bekleniyor");
@@ -438,10 +479,17 @@ async fn handle_change_server(
         }
     };
 
-    // Önce mevcut sunucuda parolayı doğrula; mevcut sunucuya ulaşılamıyorsa yeni sunucuda doğrula
-    let verified = match updater::verify_admin_password(current_url, token, password).await {
-        Ok(ok) => Ok(ok),
-        Err(_) => updater::verify_admin_password(&normalized, token, password).await,
+    // Önce yeni sunucuda (farklıysa) veya mevcut sunucuda parolayı doğrula;
+    // biri reddeder/ulaşılamazsa diğerini de dene.
+    let verified = match updater::verify_admin_password(&normalized, token, password).await {
+        Ok(true) => Ok(true),
+        new_res if normalized != current_url => {
+            match updater::verify_admin_password(current_url, token, password).await {
+                Ok(true) => Ok(true),
+                _ => new_res,
+            }
+        }
+        other => other,
     };
 
     match verified {
@@ -549,6 +597,8 @@ async fn connect_and_run(
     config: &AgentConfig,
     queue: &AnnouncementQueue,
     voice_player: &VoicePlayer,
+    device_control: &DeviceControlManager,
+    vnc_manager: &VncTunnelManager,
     tray: &TrayHandle,
     outgoing_tx: &mpsc::UnboundedSender<AgentToServer>,
     outgoing_rx: &mut mpsc::UnboundedReceiver<AgentToServer>,
@@ -581,6 +631,7 @@ async fn connect_and_run(
 
     // İlk kayıt mesajını gönder
     let initial_session = detect_session(config);
+    let net_info = detect_primary_network();
     let register_msg = AgentToServer::Register {
         board_id: config.board_id.clone(),
         board_name: config.board_name.clone(),
@@ -588,6 +639,9 @@ async fn connect_and_run(
         active_user: initial_session.active_user,
         is_locked: initial_session.is_locked,
         agent_version: env!("CARGO_PKG_VERSION").to_string(),
+        mac_address: net_info.mac_address,
+        broadcast_ip: net_info.broadcast_ip,
+        subnet_cidr: net_info.subnet_cidr,
     };
     send_agent_message(&mut ws_tx, &register_msg).await?;
     tray.update(|s| s.connected = true);
@@ -750,6 +804,61 @@ async fn connect_and_run(
                                     "Sunucudan pano & teneffüs yapılandırması alındı"
                                 );
                                 let _ = signage_tx.send(*cfg);
+                            }
+                            Ok(ServerToAgent::DeviceControl {
+                                command_id,
+                                action,
+                                delay_secs,
+                                message,
+                            }) => {
+                                let dc = device_control.clone();
+                                let session = detect_session(config);
+                                let tx = outgoing_tx.clone();
+                                tokio::spawn(async move {
+                                    let res = dc.execute(action, delay_secs, message, session).await;
+                                    let _ = tx.send(AgentToServer::DeviceControlResult {
+                                        command_id,
+                                        action,
+                                        ok: res.is_ok(),
+                                        error: res.err(),
+                                    });
+                                });
+                            }
+                            Ok(ServerToAgent::SendWol {
+                                request_id,
+                                target_board_id,
+                                mac_address,
+                                broadcast_ip,
+                            }) => {
+                                let tx = outgoing_tx.clone();
+                                tokio::spawn(async move {
+                                    let res =
+                                        send_local_wol(&mac_address, broadcast_ip.as_deref()).await;
+                                    let _ = tx.send(AgentToServer::WolRelayResult {
+                                        request_id,
+                                        target_board_id,
+                                        ok: res.is_ok(),
+                                        error: res.err(),
+                                    });
+                                });
+                            }
+                            Ok(ServerToAgent::StartVnc {
+                                session_id,
+                                view_only,
+                            }) => {
+                                let session = detect_session(config);
+                                vnc_manager.start_session(
+                                    session_id,
+                                    view_only,
+                                    config.server_url.clone(),
+                                    config.token.clone(),
+                                    config.vnc_addr.clone(),
+                                    session,
+                                    outgoing_tx.clone(),
+                                );
+                            }
+                            Ok(ServerToAgent::StopVnc { session_id }) => {
+                                vnc_manager.stop_session(&session_id);
                             }
                             Ok(ServerToAgent::Ping) => {
                                 debug!("Sunucudan uygulama Ping mesajı alındı");

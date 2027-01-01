@@ -188,3 +188,64 @@ async fn test_static_security_headers_and_path_traversal_rejected() {
         .unwrap();
     assert_eq!(encoded_backslash.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn test_vnc_static_assets_are_embedded_and_served() {
+    let addr = start_test_server().await;
+    let client = reqwest::Client::new();
+
+    let vnc_html = client
+        .get(format!("http://{addr}/vnc.html"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(vnc_html.status(), StatusCode::OK);
+    let html_body = vnc_html.text().await.unwrap();
+    assert!(html_body.contains("ETAP MYS"));
+    assert!(html_body.contains("/vnc.js"));
+
+    let vnc_js = client
+        .get(format!("http://{addr}/vnc.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(vnc_js.status(), StatusCode::OK);
+    let js_body = vnc_js.text().await.unwrap();
+    assert!(js_body.contains("/ws/vnc-ui/"));
+    assert!(js_body.contains("RFB"));
+
+    let rfb_js = client
+        .get(format!("http://{addr}/vendor/novnc/core/rfb.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rfb_js.status(), StatusCode::OK);
+    let rfb_ct = rfb_js
+        .headers()
+        .get(CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(rfb_ct.contains("javascript"));
+
+    let pako_inflate = client
+        .get(format!(
+            "http://{addr}/vendor/novnc/vendor/pako/lib/zlib/inflate.js"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pako_inflate.status(), StatusCode::OK);
+
+    let index_body = client
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(index_body.contains("device-control-modal"));
+    assert!(index_body.contains("bulk-wol-btn"));
+}

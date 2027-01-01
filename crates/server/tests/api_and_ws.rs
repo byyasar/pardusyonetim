@@ -294,6 +294,9 @@ async fn test_agent_ws_auth_register_and_announcement_flow() {
         active_user: Some("ogretmen1".to_string()),
         is_locked: false,
         agent_version: "0.1.0".to_string(),
+        mac_address: None,
+        broadcast_ip: None,
+        subnet_cidr: None,
     };
     agent_ws
         .send(Message::Text(serde_json::to_string(&register).unwrap().into()))
@@ -475,6 +478,9 @@ async fn test_retry_unreachable_and_csv_export_bom_escaping() {
         active_user: Some("zeynep".to_string()),
         is_locked: false,
         agent_version: "0.1.0".to_string(),
+        mac_address: None,
+        broadcast_ip: None,
+        subnet_cidr: None,
     };
     agent_ws
         .send(Message::Text(serde_json::to_string(&register).unwrap().into()))
@@ -684,6 +690,9 @@ async fn test_duplicate_register_ignored_on_same_ws() {
         active_user: Some("ogretmen1".to_string()),
         is_locked: false,
         agent_version: "0.1.0".to_string(),
+        mac_address: None,
+        broadcast_ip: None,
+        subnet_cidr: None,
     };
     agent_ws
         .send(Message::Text(serde_json::to_string(&reg1).unwrap().into()))
@@ -699,6 +708,9 @@ async fn test_duplicate_register_ignored_on_same_ws() {
         active_user: None,
         is_locked: false,
         agent_version: "0.1.0".to_string(),
+        mac_address: None,
+        broadcast_ip: None,
+        subnet_cidr: None,
     };
     agent_ws
         .send(Message::Text(serde_json::to_string(&reg2).unwrap().into()))
@@ -887,6 +899,9 @@ async fn test_voice_broadcast_and_stop() {
         active_user: None,
         is_locked: false,
         agent_version: "0.2.0".to_string(),
+        mac_address: None,
+        broadcast_ip: None,
+        subnet_cidr: None,
     };
     agent_ws
         .send(Message::Text(serde_json::to_string(&reg).unwrap().into()))
@@ -972,4 +987,454 @@ async fn test_voice_broadcast_and_stop() {
     let agent_stop = agent_ws.next().await.unwrap().unwrap();
     let parsed_stop: ServerToAgent = serde_json::from_str(agent_stop.to_text().unwrap()).unwrap();
     assert_eq!(parsed_stop, ServerToAgent::VoiceStop { session_id });
+}
+
+#[tokio::test]
+async fn test_board_network_register_preserves_manual_mac_and_patch_validates() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+    let cookie = srv.login_and_get_cookie(&client).await;
+
+    let mut agent_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws, _) = tokio_tungstenite::connect_async(agent_req).await.unwrap();
+    let reg = AgentToServer::Register {
+        board_id: "board-net-1".to_string(),
+        board_name: "10-C".to_string(),
+        hostname: "etap-10c".to_string(),
+        active_user: None,
+        is_locked: false,
+        agent_version: "0.5.4".to_string(),
+        mac_address: None,
+        broadcast_ip: None,
+        subnet_cidr: None,
+    };
+    agent_ws
+        .send(Message::Text(serde_json::to_string(&reg).unwrap().into()))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut agent_ws).await;
+
+    // 1. Geçersiz MAC -> 400 Bad Request
+    let bad_resp = client
+        .patch(srv.http_url("/api/boards/board-net-1/network"))
+        .header(COOKIE, &cookie)
+        .json(&json!({ "mac_address": "ZZ:11:22" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Geçerli MAC ve broadcast -> 200 OK ve normalize edilmiş değer
+    let ok_resp = client
+        .patch(srv.http_url("/api/boards/board-net-1/network"))
+        .header(COOKIE, &cookie)
+        .json(&json!({
+            "mac_address": "aa-bb-cc-dd-ee-ff",
+            "broadcast_ip": "192.168.10.255",
+            "subnet_cidr": "192.168.10.0/24"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let updated: BoardSummary = ok_resp.json().await.unwrap();
+    assert_eq!(updated.mac_address.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+    assert_eq!(updated.broadcast_ip.as_deref(), Some("192.168.10.255"));
+    assert_eq!(updated.subnet_cidr.as_deref(), Some("192.168.10.0/24"));
+
+    // 3. Ajan mac_address: None ile tekrar bağlandığında elle girilen değer korunmalı
+    drop(agent_ws);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut agent_req2 = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req2.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws2, _) = tokio_tungstenite::connect_async(agent_req2).await.unwrap();
+    agent_ws2
+        .send(Message::Text(serde_json::to_string(&reg).unwrap().into()))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut agent_ws2).await;
+
+    let boards: Vec<BoardSummary> = client
+        .get(srv.http_url("/api/boards"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let found = boards.iter().find(|b| b.id == "board-net-1").unwrap();
+    assert_eq!(found.mac_address.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+    assert_eq!(found.broadcast_ip.as_deref(), Some("192.168.10.255"));
+}
+
+#[tokio::test]
+async fn test_wol_uses_online_relay_in_same_vlan_and_handles_missing_mac() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+    let cookie = srv.login_and_get_cookie(&client).await;
+
+    // UI WS bağlantısı aç
+    let mut ui_req = srv.ws_url("/ws/ui").into_client_request().unwrap();
+    ui_req
+        .headers_mut()
+        .insert("Cookie", HeaderValue::from_str(&cookie).unwrap());
+    let (mut ui_ws, _) = tokio_tungstenite::connect_async(ui_req).await.unwrap();
+
+    // 1. Aynı VLAN'da çevrimiçi röle tahta
+    let mut relay_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    relay_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut relay_ws, _) = tokio_tungstenite::connect_async(relay_req).await.unwrap();
+    relay_ws
+        .send(Message::Text(
+            serde_json::to_string(&AgentToServer::Register {
+                board_id: "board-relay".to_string(),
+                board_name: "Röle 10-A".to_string(),
+                hostname: "etap-relay".to_string(),
+                active_user: None,
+                is_locked: false,
+                agent_version: "0.5.5".to_string(),
+                mac_address: Some("11:22:33:44:55:66".to_string()),
+                broadcast_ip: Some("10.20.30.255".to_string()),
+                subnet_cidr: Some("10.20.30.0/24".to_string()),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut relay_ws).await; // Registered
+    let _ = next_server_to_agent(&mut relay_ws).await; // SignageSync
+
+    // 2. Aynı VLAN'da hedef tahta -> bağlanıp sonra kapansın
+    let mut target_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    target_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut target_ws, _) = tokio_tungstenite::connect_async(target_req).await.unwrap();
+    target_ws
+        .send(Message::Text(
+            serde_json::to_string(&AgentToServer::Register {
+                board_id: "board-target".to_string(),
+                board_name: "Hedef 10-B".to_string(),
+                hostname: "etap-target".to_string(),
+                active_user: None,
+                is_locked: false,
+                agent_version: "0.5.5".to_string(),
+                mac_address: Some("AA:BB:CC:DD:EE:FF".to_string()),
+                broadcast_ip: Some("10.20.30.255".to_string()),
+                subnet_cidr: Some("10.20.30.0/24".to_string()),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut target_ws).await;
+    drop(target_ws);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // 3. WoL gönder
+    let resp = client
+        .post(srv.http_url("/api/boards/wol"))
+        .header(COOKIE, &cookie)
+        .json(&json!({ "board_ids": ["board-target"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    let res0 = &body["results"][0];
+    assert_eq!(res0["board_id"], "board-target");
+    assert_eq!(res0["relay_board_id"], "board-relay");
+
+    // 4. Röle ajan SendWol mesajını almalı
+    let msg = next_server_to_agent(&mut relay_ws).await;
+    let request_id = match msg {
+        ServerToAgent::SendWol {
+            request_id,
+            target_board_id,
+            mac_address,
+            broadcast_ip,
+        } => {
+            assert_eq!(target_board_id, "board-target");
+            assert_eq!(mac_address, "AA:BB:CC:DD:EE:FF");
+            assert_eq!(broadcast_ip.as_deref(), Some("10.20.30.255"));
+            request_id
+        }
+        other => panic!("SendWol bekleniyordu, gelen: {other:?}"),
+    };
+
+    // 5. Röle ajan sonucu döndüğünde UI WS WolResultUpdated almalı
+    relay_ws
+        .send(Message::Text(
+            serde_json::to_string(&AgentToServer::WolRelayResult {
+                request_id,
+                target_board_id: "board-target".to_string(),
+                ok: true,
+                error: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let mut saw_relay_ok = false;
+    for _ in 0..8 {
+        let ev = next_ui_event(&mut ui_ws).await;
+        if let UiEvent::WolResultUpdated(w) = ev {
+            if w.board_id == "board-target" && w.relay_ok == Some(true) {
+                saw_relay_ok = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_relay_ok, "UI WolResultUpdated (relay_ok=true) olayı almalı");
+}
+
+#[tokio::test]
+async fn test_device_control_dispatch_and_result_broadcast() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+    let cookie = srv.login_and_get_cookie(&client).await;
+
+    let mut ui_req = srv.ws_url("/ws/ui").into_client_request().unwrap();
+    ui_req
+        .headers_mut()
+        .insert("Cookie", HeaderValue::from_str(&cookie).unwrap());
+    let (mut ui_ws, _) = tokio_tungstenite::connect_async(ui_req).await.unwrap();
+
+    let mut agent_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws, _) = tokio_tungstenite::connect_async(agent_req).await.unwrap();
+    agent_ws
+        .send(Message::Text(
+            serde_json::to_string(&AgentToServer::Register {
+                board_id: "board-ctrl-1".to_string(),
+                board_name: "11-A".to_string(),
+                hostname: "etap-11a".to_string(),
+                active_user: Some("ogretmen".to_string()),
+                is_locked: false,
+                agent_version: "0.5.5".to_string(),
+                mac_address: None,
+                broadcast_ip: None,
+                subnet_cidr: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut agent_ws).await; // Registered
+    let _ = next_server_to_agent(&mut agent_ws).await; // SignageSync
+
+    // 1. Geçersiz gecikme süresi -> 400
+    let bad = client
+        .post(srv.http_url("/api/boards/control"))
+        .header(COOKIE, &cookie)
+        .json(&json!({
+            "board_ids": ["board-ctrl-1"],
+            "action": "shutdown",
+            "delay_secs": 5000
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Çevrimiçi + çevrimdışı karma gönderim
+    let resp = client
+        .post(srv.http_url("/api/boards/control"))
+        .header(COOKIE, &cookie)
+        .json(&json!({
+            "board_ids": ["board-ctrl-1", "board-offline-x"],
+            "action": "shutdown",
+            "delay_secs": 30,
+            "message": "Ders bitti"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["sent_boards"], json!(["board-ctrl-1"]));
+    assert_eq!(body["offline_boards"], json!(["board-offline-x"]));
+
+    // 3. Ajan DeviceControl almalı ve sonuç dönmeli
+    let cmd_id = match next_server_to_agent(&mut agent_ws).await {
+        ServerToAgent::DeviceControl {
+            command_id,
+            action,
+            delay_secs,
+            message,
+        } => {
+            assert_eq!(action, protocol::DeviceControlAction::Shutdown);
+            assert_eq!(delay_secs, 30);
+            assert_eq!(message.as_deref(), Some("Ders bitti"));
+            command_id
+        }
+        other => panic!("DeviceControl bekleniyordu: {other:?}"),
+    };
+
+    agent_ws
+        .send(Message::Text(
+            serde_json::to_string(&AgentToServer::DeviceControlResult {
+                command_id: cmd_id.clone(),
+                action: protocol::DeviceControlAction::Shutdown,
+                ok: true,
+                error: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let mut saw_ok = false;
+    for _ in 0..8 {
+        if let UiEvent::DeviceControlUpdated(st) = next_ui_event(&mut ui_ws).await {
+            if st.command_id == cmd_id && st.board_id == "board-ctrl-1" && st.ok {
+                saw_ok = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_ok, "UI DeviceControlUpdated olayı almalı");
+}
+
+#[tokio::test]
+async fn test_vnc_session_binary_bridge_and_single_use() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+    let cookie = srv.login_and_get_cookie(&client).await;
+
+    // 1. Çevrimiçi tahta kaydet
+    let mut agent_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws, _) = tokio_tungstenite::connect_async(agent_req).await.unwrap();
+    agent_ws
+        .send(Message::Text(
+            serde_json::to_string(&AgentToServer::Register {
+                board_id: "board-vnc-1".to_string(),
+                board_name: "12-A".to_string(),
+                hostname: "etap-12a".to_string(),
+                active_user: Some("ogretmen".to_string()),
+                is_locked: false,
+                agent_version: "0.5.5".to_string(),
+                mac_address: None,
+                broadcast_ip: None,
+                subnet_cidr: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _ = next_server_to_agent(&mut agent_ws).await; // Registered
+    let _ = next_server_to_agent(&mut agent_ws).await; // SignageSync
+
+    // 2. VNC oturumu oluştur
+    let resp = client
+        .post(srv.http_url("/api/boards/board-vnc-1/vnc/session"))
+        .header(COOKIE, &cookie)
+        .json(&json!({ "view_only": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    let session_id = body["session_id"].as_str().unwrap().to_string();
+    assert!(body["url"].as_str().unwrap().contains(&session_id));
+
+    // Ajan StartVnc almalı
+    match next_server_to_agent(&mut agent_ws).await {
+        ServerToAgent::StartVnc {
+            session_id: sid,
+            view_only,
+        } => {
+            assert_eq!(sid, session_id);
+            assert!(!view_only);
+        }
+        other => panic!("StartVnc bekleniyordu: {other:?}"),
+    }
+
+    // 3. UI ve Ajan tünel WS bağlantılarını aç
+    let mut ui_vnc_req = srv
+        .ws_url(&format!("/ws/vnc-ui/{session_id}"))
+        .into_client_request()
+        .unwrap();
+    ui_vnc_req
+        .headers_mut()
+        .insert("Cookie", HeaderValue::from_str(&cookie).unwrap());
+    let (mut ui_vnc_ws, _) = tokio_tungstenite::connect_async(ui_vnc_req).await.unwrap();
+
+    let mut agent_vnc_req = srv
+        .ws_url(&format!("/ws/vnc-agent/{session_id}"))
+        .into_client_request()
+        .unwrap();
+    agent_vnc_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_vnc_ws, _) = tokio_tungstenite::connect_async(agent_vnc_req)
+        .await
+        .unwrap();
+
+    // 4. Çift yönlü ikili RFB veri akışı doğrula
+    agent_vnc_ws
+        .send(Message::Binary(b"RFB 003.008\n".to_vec().into()))
+        .await
+        .unwrap();
+    let from_agent = timeout(Duration::from_secs(3), ui_vnc_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(from_agent.into_data().as_ref(), b"RFB 003.008\n");
+
+    ui_vnc_ws
+        .send(Message::Binary(b"CLIENT_KEY_EVENT".to_vec().into()))
+        .await
+        .unwrap();
+    let from_ui = timeout(Duration::from_secs(3), agent_vnc_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(from_ui.into_data().as_ref(), b"CLIENT_KEY_EVENT");
+
+    // 5. Aynı session_id ile ikinci UI bağlantısı reddedilmeli (410 Gone)
+    let mut dup_req = srv
+        .ws_url(&format!("/ws/vnc-ui/{session_id}"))
+        .into_client_request()
+        .unwrap();
+    dup_req
+        .headers_mut()
+        .insert("Cookie", HeaderValue::from_str(&cookie).unwrap());
+    assert!(tokio_tungstenite::connect_async(dup_req).await.is_err());
+
+    // 6. UI kapandığında ajana StopVnc gitmeli
+    let _ = ui_vnc_ws.close(None).await;
+    match next_server_to_agent(&mut agent_ws).await {
+        ServerToAgent::StopVnc { session_id: sid } => assert_eq!(sid, session_id),
+        other => panic!("StopVnc bekleniyordu: {other:?}"),
+    }
 }

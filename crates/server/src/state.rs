@@ -93,6 +93,7 @@ pub struct AppState {
     screenshot_last_req: RwLock<HashMap<String, Instant>>,
     manual_break_override: RwLock<Option<ManualBreakOverride>>,
     signage_statuses: RwLock<HashMap<String, SignageBoardStatus>>,
+    vnc_sessions: RwLock<HashMap<String, crate::vnc::VncBridgeSession>>,
 }
 
 impl AppState {
@@ -112,6 +113,7 @@ impl AppState {
             screenshot_last_req: RwLock::new(HashMap::new()),
             manual_break_override: RwLock::new(None),
             signage_statuses: RwLock::new(HashMap::new()),
+            vnc_sessions: RwLock::new(HashMap::new()),
         }
     }
 
@@ -469,5 +471,71 @@ impl AppState {
             self.sync_signage_to_board(&board_id).await;
         }
         self.broadcast_ui(UiEvent::SignageUpdated);
+    }
+
+    /// Yeni bir tek kullanımlık VNC köprü oturumu kaydeder.
+    pub async fn register_vnc_session(&self, session_id: String, board_id: String) {
+        self.vnc_sessions
+            .write()
+            .await
+            .insert(session_id, crate::vnc::VncBridgeSession::new(board_id));
+    }
+
+    /// VNC oturumunun tarayıcı (UI) ucunu devralır (yalnızca bir kez başarılı olur).
+    pub async fn claim_vnc_ui(&self, session_id: &str) -> Option<crate::vnc::VncEndpointChannels> {
+        let mut sessions = self.vnc_sessions.write().await;
+        sessions.get_mut(session_id)?.claim_ui()
+    }
+
+    /// VNC oturumunun ajan ters tünel ucunu devralır (yalnızca bir kez başarılı olur).
+    pub async fn claim_vnc_agent(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::vnc::VncEndpointChannels> {
+        let mut sessions = self.vnc_sessions.write().await;
+        sessions.get_mut(session_id)?.claim_agent()
+    }
+
+    /// Ajan VNC hatası bildirdiğinde bekleyen UI ucuna hatayı iletip oturumu sonlandırır.
+    pub async fn fail_vnc_session(&self, session_id: &str, error: String) {
+        let mut sessions = self.vnc_sessions.write().await;
+        if let Some(session) = sessions.get_mut(session_id) {
+            session.failed_error = Some(error.clone());
+            session.signal_close(error);
+            if session.ui_claimed {
+                sessions.remove(session_id);
+            }
+        }
+    }
+
+    /// Oturum UI bağlanmadan önce ajan hatasıyla düştüyse hata mesajını döndürür.
+    pub async fn get_vnc_failed_error(&self, session_id: &str) -> Option<String> {
+        self.vnc_sessions
+            .read()
+            .await
+            .get(session_id)
+            .and_then(|s| s.failed_error.clone())
+    }
+
+    /// VNC oturumunu tablodan siler.
+    pub async fn remove_vnc_session(&self, session_id: &str) {
+        self.vnc_sessions.write().await.remove(session_id);
+    }
+
+    /// 30 sn içinde her iki ucu da bağlanmamış VNC oturumunu zaman aşımıyla temizler.
+    pub async fn expire_unpaired_vnc_session(&self, session_id: &str) -> bool {
+        let mut sessions = self.vnc_sessions.write().await;
+        let should_remove = sessions
+            .get(session_id)
+            .map(|s| !s.both_claimed())
+            .unwrap_or(false);
+        if should_remove {
+            if let Some(session) = sessions.remove(session_id) {
+                session.signal_close("VNC bağlantı zaman aşımı.".to_string());
+            }
+            true
+        } else {
+            false
+        }
     }
 }

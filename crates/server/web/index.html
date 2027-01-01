@@ -103,6 +103,12 @@
             Durdur
           </button>
         </div>
+        <button
+          id="server-ip-pill"
+          type="button"
+          class="server-ip-pill hidden"
+          title="Sunucu IP adresini kopyalamak için tıklayın"
+        ></button>
         <div id="ws-status" class="ws-pill ws-disconnected" title="Canlı WebSocket bağlantı durumu">
           <span class="status-dot"></span>
           <span id="ws-status-text">Bağlanıyor...</span>
@@ -144,6 +150,13 @@
             <option value="">Grupsuz</option>
           </select>
           <button id="bulk-assign-group-btn" type="button" class="btn btn-primary btn-sm">Gruba Ata</button>
+        </div>
+
+        <div id="bulk-control-bar" class="bulk-control-bar hidden">
+          <button id="bulk-wol-btn" type="button" class="btn btn-secondary btn-xs" title="Seçili kapalı tahtaları Wake-on-LAN ile uyandır">⚡ Uyandır</button>
+          <button id="bulk-lock-btn" type="button" class="btn btn-secondary btn-xs" title="Seçili tahtaların ekranını kilitle">🔒 Kilitle</button>
+          <button id="bulk-reboot-btn" type="button" class="btn btn-warning btn-xs" title="Seçili tahtaları yeniden başlat">🔄 Yeniden Başlat</button>
+          <button id="bulk-shutdown-btn" type="button" class="btn btn-danger btn-xs" title="Seçili tahtaları kapat">⏻ Kapat</button>
         </div>
 
         <div id="boards-list" class="boards-list" role="list"></div>
@@ -910,6 +923,20 @@
             <option value="">Grupsuz</option>
           </select>
         </div>
+        <div class="field">
+          <label for="rename-board-mac">MAC Adresi (Wake-on-LAN)</label>
+          <input id="rename-board-mac" type="text" maxlength="24" placeholder="Örn: AA:BB:CC:DD:EE:FF">
+        </div>
+        <div class="signage-form-row">
+          <div class="field">
+            <label for="rename-board-broadcast">Broadcast IP (Opsiyonel)</label>
+            <input id="rename-board-broadcast" type="text" maxlength="20" placeholder="Örn: 192.168.10.255">
+          </div>
+          <div class="field">
+            <label for="rename-board-subnet">Alt Ağ / VLAN (Opsiyonel)</label>
+            <input id="rename-board-subnet" type="text" maxlength="32" placeholder="Örn: 192.168.10.0/24">
+          </div>
+        </div>
         <div id="rename-error" class="alert alert-error hidden"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal="rename-modal">İptal</button>
@@ -994,6 +1021,7 @@
           <span id="lightbox-meta" class="muted-text"></span>
         </div>
         <div class="lightbox-header-actions">
+          <button id="lightbox-vnc-btn" type="button" class="btn btn-primary btn-sm">🖥️ Yeni Sekmede VNC</button>
           <button id="lightbox-refresh-btn" type="button" class="btn btn-secondary btn-sm">🔄 Yenile</button>
           <a id="lightbox-download-link" href="#" download="ekran.jpg" class="btn btn-secondary btn-sm">⬇️ İndir</a>
           <button type="button" class="btn-icon" data-close-modal="screen-lightbox-modal" aria-label="Kapat">✕</button>
@@ -1003,6 +1031,47 @@
         <img id="lightbox-image" class="lightbox-image hidden" alt="Tahta ekran görüntüsü">
         <div id="lightbox-empty" class="empty-state">Ekran görüntüsü yükleniyor...</div>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal: Cihaz Güç ve Oturum Kontrolü -->
+  <div id="device-control-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dc-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="dc-modal-title">Cihaz Kontrolü</h3>
+        <button type="button" class="btn-icon" data-close-modal="device-control-modal" aria-label="Kapat">✕</button>
+      </div>
+      <form id="device-control-form" class="modal-body" novalidate>
+        <p id="dc-target-summary" class="muted-text"></p>
+        <div class="field">
+          <label for="dc-action-select">İşlem</label>
+          <select id="dc-action-select" class="select-input">
+            <option value="shutdown">⏻ Bilgisayarı Kapat</option>
+            <option value="reboot">🔄 Yeniden Başlat</option>
+            <option value="cancel_shutdown">↩️ Zamanlanmış Kapatmayı İptal Et</option>
+            <option value="lock_screen">🔒 Ekranı Kilitle</option>
+            <option value="logout">🚪 Aktif Oturumu Kapat</option>
+          </select>
+        </div>
+        <div id="dc-delay-wrap" class="field">
+          <label for="dc-delay-select">Gecikme Süresi</label>
+          <select id="dc-delay-select" class="select-input">
+            <option value="0">Anında (0 sn)</option>
+            <option value="15">15 saniye sonra</option>
+            <option value="30" selected>30 saniye sonra</option>
+            <option value="60">60 saniye sonra</option>
+          </select>
+        </div>
+        <div id="dc-message-wrap" class="field">
+          <label for="dc-message-input">Uyarı Mesajı (Opsiyonel)</label>
+          <input id="dc-message-input" type="text" maxlength="240" placeholder="Örn: Tahta 30 saniye içinde kapatılacaktır.">
+        </div>
+        <div id="dc-error" class="alert alert-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="device-control-modal">Vazgeç</button>
+          <button id="dc-submit-btn" type="submit" class="btn btn-danger">Onayla ve Gönder</button>
+        </div>
+      </form>
     </div>
   </div>
 

@@ -1,0 +1,214 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: #0b1120;
+  color: #e2e8f0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.vnc-topbar {
+  height: 52px;
+  padding: 0 16px;
+  background: #111827;
+  border-bottom: 1px solid #1f2937;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.vnc-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vnc-brand {
+  background: #2563eb;
+  color: #fff;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  letter-spacing: 0.04em;
+}
+
+.vnc-board-name {
+  font-weight: 600;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vnc-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.vnc-badge-connecting {
+  background: rgba(234, 179, 8, 0.18);
+  color: #fde047;
+}
+
+.vnc-badge-connected {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+
+.vnc-badge-disconnected {
+  background: rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+}
+
+.vnc-badge-error {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.vnc-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.vnc-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  border-right: 1px solid #334155;
+}
+
+.vnc-btn-icon {
+  padding: 6px 10px;
+  font-weight: 700;
+  min-width: 32px;
+}
+
+.vnc-zoom-label {
+  min-width: 58px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.vnc-btn {
+  appearance: none;
+  border: 1px solid #334155;
+  background: #1e293b;
+  color: #e2e8f0;
+  padding: 6px 11px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.vnc-btn:hover:not(:disabled) {
+  background: #334155;
+}
+
+.vnc-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vnc-btn-active {
+  background: #1d4ed8;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+.vnc-btn-danger {
+  background: #991b1b;
+  border-color: #dc2626;
+  color: #fff;
+}
+
+.vnc-btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.vnc-stage {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  background: #0f172a;
+  overflow: auto;
+}
+
+.vnc-screen {
+  width: 100%;
+  height: 100%;
+}
+
+.vnc-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 10;
+}
+
+.vnc-overlay-card {
+  max-width: 440px;
+  width: 100%;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  padding: 28px 24px;
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.vnc-overlay-card h2 {
+  margin: 12px 0 8px;
+  font-size: 18px;
+}
+
+.vnc-overlay-card p {
+  margin: 0 0 18px;
+  font-size: 14px;
+  color: #94a3b8;
+  line-height: 1.5;
+}
+
+.vnc-spinner {
+  width: 36px;
+  height: 36px;
+  margin: 0 auto 8px;
+  border: 3px solid rgba(148, 163, 184, 0.25);
+  border-top-color: #3b82f6;
+  border-radius: 50%;
+  animation: vnc-spin 0.8s linear infinite;
+}
+
+@keyframes vnc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hidden {
+  display: none !important;
+}

@@ -19,6 +19,36 @@ pub const DEFAULT_QUICK_REPLIES: &[&str] =
     &["Tamam", "Geliyorum", "Ders bitince", "Müsait değilim"];
 /// Kayan duyuru bandı metin karakter sınırı.
 pub const MAX_TICKER_CHARS: usize = 300;
+/// Yerel ağda otomatik sunucu keşfi (UDP Broadcast) için varsayılan port.
+pub const DISCOVERY_UDP_PORT: u16 = 8081;
+/// Otomatik keşif istek sabit başlığı.
+pub const DISCOVERY_REQ_MAGIC: &str = "ETAP_MYS_DISCOVER_V1";
+/// Otomatik keşif yanıt sabit başlığı.
+pub const DISCOVERY_RESP_MAGIC: &str = "ETAP_MYS_SERVER_V1";
+
+/// Tahta ajanının yerel ağa yayınladığı UDP sunucu keşif isteği.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryRequest {
+    pub magic: String,
+    pub nonce: String,
+}
+
+/// Merkezi sunucunun keşif isteğine döndüğü doğrulanabilir yanıt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryResponse {
+    pub magic: String,
+    pub nonce: String,
+    pub ws_port: u16,
+    pub ws_path: String,
+    #[serde(default)]
+    pub use_tls: bool,
+    pub token_proof: String,
+}
+
+/// `AGENT_TOKEN` ağda açık taşınmadan doğrulanabilmesi için SHA-256 giriş dizesini oluşturur.
+pub fn discovery_proof_payload(nonce: &str, token: &str) -> String {
+    format!("etap-mys-discovery:{nonce}:{token}")
+}
 /// Hem sunucu canlı önizlemesi hem de ajan kiosk oynatıcısı tarafından paylaşılan tam ekran pano HTML'i.
 pub const SIGNAGE_PLAYER_HTML: &str = include_str!("../assets/signage_player.html");
 
@@ -39,6 +69,8 @@ pub enum ProtocolError {
     InvalidReplyType(String),
     #[error("Geçersiz teslimat durumu: {0}")]
     InvalidDeliveryStatus(String),
+    #[error("Geçersiz MAC adresi: {0}")]
+    InvalidMacAddress(String),
 }
 
 /// Duyurunun öğretmenden beklediği yanıt türü.
@@ -154,6 +186,57 @@ impl fmt::Display for DeliveryStatus {
     }
 }
 
+/// Tahtaya gönderilebilecek uzaktan cihaz güç ve oturum kontrolü komutları.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceControlAction {
+    Shutdown,
+    Reboot,
+    CancelShutdown,
+    LockScreen,
+    Logout,
+}
+
+impl DeviceControlAction {
+    /// Web paneli ve günlükler için Türkçe eylem etiketi döndürür.
+    pub fn label_tr(&self) -> &'static str {
+        match self {
+            DeviceControlAction::Shutdown => "Kapat",
+            DeviceControlAction::Reboot => "Yeniden Başlat",
+            DeviceControlAction::CancelShutdown => "Kapatmayı İptal Et",
+            DeviceControlAction::LockScreen => "Ekranı Kilitle",
+            DeviceControlAction::Logout => "Oturumu Kapat",
+        }
+    }
+}
+
+/// Bir tahtaya gönderilen cihaz kontrol komutunun canlı sonucu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceControlStatus {
+    pub command_id: String,
+    pub board_id: String,
+    pub board_name: String,
+    pub action: DeviceControlAction,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
+/// Bir tahta için gönderilen Wake-on-LAN işleminin sonucu (sunucu + VLAN rölesi).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WolDispatchResult {
+    pub request_id: String,
+    pub board_id: String,
+    pub board_name: String,
+    pub mac_address: Option<String>,
+    pub sent_from_server: bool,
+    pub relay_board_id: Option<String>,
+    pub relay_board_name: Option<String>,
+    pub relay_ok: Option<bool>,
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
 /// Tahta ajanından merkezi sunucuya gönderilen WebSocket mesajları.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -165,6 +248,12 @@ pub enum AgentToServer {
         active_user: Option<String>,
         is_locked: bool,
         agent_version: String,
+        #[serde(default)]
+        mac_address: Option<String>,
+        #[serde(default)]
+        broadcast_ip: Option<String>,
+        #[serde(default)]
+        subnet_cidr: Option<String>,
     },
     Heartbeat {
         active_user: Option<String>,
@@ -189,6 +278,22 @@ pub enum AgentToServer {
         break_board_active: bool,
         break_board_error: Option<String>,
         last_sync_at: String,
+    },
+    DeviceControlResult {
+        command_id: String,
+        action: DeviceControlAction,
+        ok: bool,
+        error: Option<String>,
+    },
+    WolRelayResult {
+        request_id: String,
+        target_board_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    VncError {
+        session_id: String,
+        error: String,
     },
 }
 
@@ -235,6 +340,25 @@ pub enum ServerToAgent {
         quality: u8,
     },
     SignageSync(Box<BoardSignageConfig>),
+    DeviceControl {
+        command_id: String,
+        action: DeviceControlAction,
+        delay_secs: u32,
+        message: Option<String>,
+    },
+    SendWol {
+        request_id: String,
+        target_board_id: String,
+        mac_address: String,
+        broadcast_ip: Option<String>,
+    },
+    StartVnc {
+        session_id: String,
+        view_only: bool,
+    },
+    StopVnc {
+        session_id: String,
+    },
     Ping,
 }
 
@@ -583,6 +707,8 @@ pub enum UiEvent {
     ScreenshotUpdated(ScreenshotMeta),
     SignageUpdated,
     SignageBoardStatusUpdated(SignageBoardStatus),
+    DeviceControlUpdated(DeviceControlStatus),
+    WolResultUpdated(WolDispatchResult),
 }
 
 /// Web paneli cihaz listesi ve API yanıtlarında kullanılan tahta özeti.
@@ -603,6 +729,12 @@ pub struct BoardSummary {
     pub group_name: Option<String>,
     #[serde(default)]
     pub group_color: Option<String>,
+    #[serde(default)]
+    pub mac_address: Option<String>,
+    #[serde(default)]
+    pub broadcast_ip: Option<String>,
+    #[serde(default)]
+    pub subnet_cidr: Option<String>,
     pub last_seen_at: String,
     pub created_at: String,
 }
@@ -722,6 +854,51 @@ pub fn validate_quick_replies(replies: &[String]) -> Result<Vec<String>, Protoco
     Ok(validated)
 }
 
+/// MAC adresini doğrular ve büyük harfli `AA:BB:CC:DD:EE:FF` biçimine dönüştürür.
+pub fn normalize_mac_address(raw: &str) -> Result<String, ProtocolError> {
+    let hex_only: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ':' | '-' | '.' | ' '))
+        .collect();
+    if hex_only.len() != 12 || !hex_only.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ProtocolError::InvalidMacAddress(raw.trim().to_string()));
+    }
+    let upper = hex_only.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    Ok(format!(
+        "{}{}:{}{}:{}{}:{}{}:{}{}:{}{}",
+        bytes[0] as char,
+        bytes[1] as char,
+        bytes[2] as char,
+        bytes[3] as char,
+        bytes[4] as char,
+        bytes[5] as char,
+        bytes[6] as char,
+        bytes[7] as char,
+        bytes[8] as char,
+        bytes[9] as char,
+        bytes[10] as char,
+        bytes[11] as char,
+    ))
+}
+
+/// Verilen MAC adresi için 102 baytlık Wake-on-LAN sihirli paketi (`6 × 0xFF + 16 × MAC`) üretir.
+pub fn build_wol_magic_packet(mac: &str) -> Result<[u8; 102], ProtocolError> {
+    let normalized = normalize_mac_address(mac)?;
+    let mut mac_bytes = [0u8; 6];
+    for (idx, part) in normalized.split(':').enumerate() {
+        mac_bytes[idx] = u8::from_str_radix(part, 16)
+            .map_err(|_| ProtocolError::InvalidMacAddress(mac.trim().to_string()))?;
+    }
+    let mut packet = [0u8; 102];
+    packet[0..6].fill(0xFF);
+    for i in 0..16 {
+        packet[6 + i * 6..12 + i * 6].copy_from_slice(&mac_bytes);
+    }
+    Ok(packet)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,6 +914,9 @@ mod tests {
                 active_user: Some("ogretmen1".to_string()),
                 is_locked: false,
                 agent_version: "0.1.0".to_string(),
+                mac_address: Some("AA:BB:CC:DD:EE:FF".to_string()),
+                broadcast_ip: Some("192.168.1.255".to_string()),
+                subnet_cidr: Some("192.168.1.0/24".to_string()),
             },
             AgentToServer::Heartbeat {
                 active_user: None,
@@ -800,6 +980,9 @@ mod tests {
                 group_id: Some("grp-1".to_string()),
                 group_name: Some("1. Kat".to_string()),
                 group_color: Some("#2563eb".to_string()),
+                mac_address: None,
+                broadcast_ip: None,
+                subnet_cidr: None,
                 last_seen_at: "2026-12-29T12:00:00Z".to_string(),
                 created_at: "2026-12-29T08:00:00Z".to_string(),
             }),
@@ -1116,5 +1299,113 @@ mod tests {
         let sync = ServerToAgent::SignageSync(Box::new(cfg));
         let json = serde_json::to_string(&sync).unwrap();
         assert_eq!(serde_json::from_str::<ServerToAgent>(&json).unwrap(), sync);
+    }
+
+    #[test]
+    fn test_normalize_mac_address_and_magic_packet() {
+        assert_eq!(
+            normalize_mac_address("aa-bb-cc-dd-ee-ff").unwrap(),
+            "AA:BB:CC:DD:EE:FF"
+        );
+        assert_eq!(
+            normalize_mac_address("00:11:22:33:44:55").unwrap(),
+            "00:11:22:33:44:55"
+        );
+        assert_eq!(
+            normalize_mac_address("aabbccddeeff").unwrap(),
+            "AA:BB:CC:DD:EE:FF"
+        );
+        assert!(normalize_mac_address("GG:11:22:33:44:55").is_err());
+        assert!(normalize_mac_address("AA:BB:CC").is_err());
+
+        let pkt = build_wol_magic_packet("01:23:45:67:89:AB").unwrap();
+        assert_eq!(pkt.len(), 102);
+        assert_eq!(&pkt[0..6], &[0xFF; 6]);
+        for i in 0..16 {
+            assert_eq!(
+                &pkt[6 + i * 6..12 + i * 6],
+                &[0x01, 0x23, 0x45, 0x67, 0x89, 0xAB]
+            );
+        }
+    }
+
+    #[test]
+    fn test_legacy_register_deserializes_without_network_fields() {
+        let legacy_json = r#"{"type":"Register","board_id":"b1","board_name":"10-A","hostname":"h1","active_user":null,"is_locked":false,"agent_version":"0.5.4"}"#;
+        let decoded: AgentToServer = serde_json::from_str(legacy_json).unwrap();
+        match decoded {
+            AgentToServer::Register {
+                mac_address,
+                broadcast_ip,
+                subnet_cidr,
+                ..
+            } => {
+                assert_eq!(mac_address, None);
+                assert_eq!(broadcast_ip, None);
+                assert_eq!(subnet_cidr, None);
+            }
+            other => panic!("Beklenmeyen varyant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_device_control_wol_vnc_messages_roundtrip() {
+        let msgs = vec![
+            ServerToAgent::DeviceControl {
+                command_id: "cmd-1".into(),
+                action: DeviceControlAction::Shutdown,
+                delay_secs: 30,
+                message: Some("Tahta kapanıyor".into()),
+            },
+            ServerToAgent::SendWol {
+                request_id: "req-1".into(),
+                target_board_id: "b2".into(),
+                mac_address: "AA:BB:CC:DD:EE:FF".into(),
+                broadcast_ip: Some("10.10.20.255".into()),
+            },
+            ServerToAgent::StartVnc {
+                session_id: "vnc-1".into(),
+                view_only: false,
+            },
+            ServerToAgent::StopVnc {
+                session_id: "vnc-1".into(),
+            },
+        ];
+        for msg in msgs {
+            let json = serde_json::to_string(&msg).unwrap();
+            let back: ServerToAgent = serde_json::from_str(&json).unwrap();
+            assert_eq!(msg, back);
+        }
+    }
+
+    #[test]
+    fn test_discovery_messages_roundtrip() {
+        let req = DiscoveryRequest {
+            magic: DISCOVERY_REQ_MAGIC.to_string(),
+            nonce: "abc123".to_string(),
+        };
+        let req_json = serde_json::to_string(&req).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DiscoveryRequest>(&req_json).unwrap(),
+            req
+        );
+
+        let resp = DiscoveryResponse {
+            magic: DISCOVERY_RESP_MAGIC.to_string(),
+            nonce: "abc123".to_string(),
+            ws_port: 8080,
+            ws_path: "/ws/agent".to_string(),
+            use_tls: false,
+            token_proof: "deadbeef".to_string(),
+        };
+        let resp_json = serde_json::to_string(&resp).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DiscoveryResponse>(&resp_json).unwrap(),
+            resp
+        );
+        assert_eq!(
+            discovery_proof_payload("abc123", "tok"),
+            "etap-mys-discovery:abc123:tok"
+        );
     }
 }

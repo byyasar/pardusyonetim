@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ETAP MYS — Uzaktan Erişim (VNC)</title>
+  <link rel="stylesheet" href="/vnc.css">
+</head>
+<body>
+  <header class="vnc-topbar">
+    <div class="vnc-topbar-left">
+      <span class="vnc-brand">ETAP MYS</span>
+      <span id="vnc-board-name" class="vnc-board-name">Tahta Bağlantısı</span>
+      <span id="vnc-status-badge" class="vnc-badge vnc-badge-connecting">Bağlanıyor...</span>
+    </div>
+
+    <div class="vnc-topbar-actions">
+      <div class="vnc-zoom-group" role="group" aria-label="Yakınlaştırma">
+        <button id="btn-zoom-out" type="button" class="vnc-btn vnc-btn-icon" title="Uzaklaştır">−</button>
+        <button id="btn-zoom-reset" type="button" class="vnc-btn vnc-zoom-label" title="Yakınlaştırmayı sıfırla (100%)">100%</button>
+        <button id="btn-zoom-in" type="button" class="vnc-btn vnc-btn-icon" title="Yakınlaştır">+</button>
+      </div>
+      <button id="btn-view-only" type="button" class="vnc-btn" title="Salt izleme / kontrol modu arasında geç">
+        🖱️ Kontrol Aktif
+      </button>
+      <button id="btn-scale" type="button" class="vnc-btn vnc-btn-active" title="Ekrana sığdır / 1:1 ölçek">
+        📐 Ekrana Sığdır
+      </button>
+      <button id="btn-cad" type="button" class="vnc-btn" title="Ctrl+Alt+Del gönder">
+        ⌨️ Ctrl+Alt+Del
+      </button>
+      <button id="btn-fullscreen" type="button" class="vnc-btn" title="Tam ekran">
+        ⛶ Tam Ekran
+      </button>
+      <button id="btn-disconnect" type="button" class="vnc-btn vnc-btn-danger" title="Bağlantıyı kes">
+        ✕ Bağlantıyı Kes
+      </button>
+    </div>
+  </header>
+
+  <main id="vnc-stage" class="vnc-stage">
+    <div id="vnc-screen" class="vnc-screen"></div>
+    <div id="vnc-overlay" class="vnc-overlay">
+      <div class="vnc-overlay-card">
+        <div id="vnc-overlay-spinner" class="vnc-spinner"></div>
+        <h2 id="vnc-overlay-title">Tahtaya bağlanılıyor...</h2>
+        <p id="vnc-overlay-message">VNC ters tüneli kuruluyor, lütfen bekleyin.</p>
+        <div class="vnc-overlay-actions">
+          <button id="btn-close-tab" type="button" class="vnc-btn hidden">Sekmeyi Kapat</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="/vnc.js"></script>
+</body>
+</html>

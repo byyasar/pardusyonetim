@@ -177,9 +177,10 @@ pub async fn verify_admin_password(
     Json(req): Json<VerifyAdminPasswordRequest>,
 ) -> Response {
     if !verify_agent_token(&headers, &state.config.agent_token) {
+        tracing::warn!("verify-admin-password reddedildi: AGENT_TOKEN eşleşmiyor");
         return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "valid": false, "error": "Geçersiz ajan belirteci." })),
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "valid": false, "error": "Geçersiz ajan belirteci (AGENT_TOKEN eşleşmiyor)." })),
         )
             .into_response();
     }
@@ -187,6 +188,7 @@ pub async fn verify_admin_password(
     if constant_time_eq(req.password.as_bytes(), state.config.admin_password.as_bytes()) {
         (StatusCode::OK, Json(serde_json::json!({ "valid": true }))).into_response()
     } else {
+        tracing::warn!("verify-admin-password reddedildi: yönetici parolası hatalı");
         (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "valid": false, "error": "Yönetici parolası hatalı." })),

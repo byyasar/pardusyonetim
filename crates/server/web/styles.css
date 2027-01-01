@@ -1473,6 +1473,56 @@ textarea {
   min-width: 0;
 }
 
+.bulk-control-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.btn-icon-vnc:hover {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.btn-icon-wol:hover {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.screen-card-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.server-ip-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1e40af;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.server-ip-pill:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
 .badge-group {
   background: #f8fafc;
   color: #1e293b;

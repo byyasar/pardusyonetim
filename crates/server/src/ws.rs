@@ -135,6 +135,9 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                 active_user,
                                 is_locked,
                                 agent_version,
+                                mac_address,
+                                broadcast_ip,
+                                subnet_cidr,
                             }) => {
                                 if let Some(ref existing_board_id) = registered_board_id {
                                     warn!(
@@ -145,16 +148,31 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                     );
                                     continue;
                                 }
+                                let normalized_mac = mac_address
+                                    .as_deref()
+                                    .and_then(|m| protocol::normalize_mac_address(m).ok());
+                                let clean_broadcast = broadcast_ip
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| s.parse::<std::net::Ipv4Addr>().is_ok())
+                                    .map(str::to_string);
+                                let clean_subnet = subnet_cidr
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
                                 info!(
                                     %board_id,
                                     %board_name,
                                     %peer_ip,
                                     %agent_version,
+                                    mac = ?normalized_mac,
+                                    subnet = ?clean_subnet,
                                     "Tahta ajanı kayıt oldu"
                                 );
                                 match state
                                     .db
-                                    .upsert_board_on_register(
+                                    .upsert_board_on_register_with_network(
                                         &board_id,
                                         &board_name,
                                         &hostname,
@@ -162,6 +180,9 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                         active_user.as_deref(),
                                         is_locked,
                                         &agent_version,
+                                        normalized_mac.as_deref(),
+                                        clean_broadcast.as_deref(),
+                                        clean_subnet.as_deref(),
                                     )
                                     .await
                                 {
@@ -318,6 +339,77 @@ async fn handle_agent_socket(socket: WebSocket, state: Arc<AppState>, peer_ip: S
                                     state.update_signage_status(status.clone()).await;
                                     state.broadcast_ui(UiEvent::SignageBoardStatusUpdated(status));
                                 }
+                            }
+                            Ok(AgentToServer::DeviceControlResult {
+                                command_id,
+                                action,
+                                ok,
+                                error,
+                            }) => {
+                                if let Some(ref board_id) = registered_board_id {
+                                    let board_name = state
+                                        .db
+                                        .get_board(board_id)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .map(|b| b.name)
+                                        .unwrap_or_else(|| board_id.clone());
+                                    state.broadcast_ui(UiEvent::DeviceControlUpdated(
+                                        protocol::DeviceControlStatus {
+                                            command_id,
+                                            board_id: board_id.clone(),
+                                            board_name,
+                                            action,
+                                            ok,
+                                            error,
+                                            updated_at: Utc::now().to_rfc3339(),
+                                        },
+                                    ));
+                                }
+                            }
+                            Ok(AgentToServer::WolRelayResult {
+                                request_id,
+                                target_board_id,
+                                ok,
+                                error,
+                            }) => {
+                                if let Some(ref relay_board_id) = registered_board_id {
+                                    let relay_name = state
+                                        .db
+                                        .get_board(relay_board_id)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .map(|b| b.name)
+                                        .unwrap_or_else(|| relay_board_id.clone());
+                                    let target_board =
+                                        state.db.get_board(&target_board_id).await.ok().flatten();
+                                    let target_name = target_board
+                                        .as_ref()
+                                        .map(|b| b.name.clone())
+                                        .unwrap_or_else(|| target_board_id.clone());
+                                    let mac_address =
+                                        target_board.and_then(|b| b.mac_address);
+                                    state.broadcast_ui(UiEvent::WolResultUpdated(
+                                        protocol::WolDispatchResult {
+                                            request_id,
+                                            board_id: target_board_id,
+                                            board_name: target_name,
+                                            mac_address,
+                                            sent_from_server: true,
+                                            relay_board_id: Some(relay_board_id.clone()),
+                                            relay_board_name: Some(relay_name),
+                                            relay_ok: Some(ok),
+                                            error,
+                                            updated_at: Utc::now().to_rfc3339(),
+                                        },
+                                    ));
+                                }
+                            }
+                            Ok(AgentToServer::VncError { session_id, error }) => {
+                                warn!(%session_id, %error, "Ajan VNC hatası bildirdi");
+                                state.fail_vnc_session(&session_id, error).await;
                             }
                             Err(err) => {
                                 warn!("Geçersiz ajan JSON mesajı: {err}");

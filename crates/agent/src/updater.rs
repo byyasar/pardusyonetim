@@ -259,7 +259,7 @@ async fn apply_linux_deb_update(deb_path: &Path) -> Result<(), String> {
     // apt-get/dpkg sürecinin ajan cgroup'u ile birlikte öldürülmemesi için ayrı bir systemd
     // geçici servisinde (transient unit) çalıştır.
     let unit_name = format!("etap-mys-ota-{}", uuid::Uuid::new_v4().simple());
-    let shell_script = "dpkg --configure -a >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades \"$1\"";
+    let shell_script = "dpkg --configure -a >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --allow-downgrades -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \"$1\"";
 
     if let Ok(output) = tokio::process::Command::new("systemd-run")
         .args([
@@ -290,7 +290,17 @@ async fn apply_linux_deb_update(deb_path: &Path) -> Result<(), String> {
         .await;
 
     let output = tokio::process::Command::new("apt-get")
-        .args(["install", "-y", "--allow-downgrades", &deb_str])
+        .args([
+            "install",
+            "-y",
+            "--no-install-recommends",
+            "--allow-downgrades",
+            "-o",
+            "Dpkg::Options::=--force-confdef",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+            &deb_str,
+        ])
         .env("DEBIAN_FRONTEND", "noninteractive")
         .output()
         .await
@@ -329,8 +339,15 @@ pub async fn verify_admin_password(
 
     if resp.status().is_success() {
         Ok(true)
+    } else if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        Err("Ajan belirteci (AGENT_TOKEN) sunucuyla eşleşmiyor.".to_string())
     } else if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        Ok(false)
+        let body = resp.text().await.unwrap_or_default();
+        if body.contains("belirteci") || body.contains("AGENT_TOKEN") {
+            Err("Ajan belirteci (AGENT_TOKEN) sunucuyla eşleşmiyor.".to_string())
+        } else {
+            Ok(false)
+        }
     } else {
         Err(format!("Sunucu doğrulama hatası (HTTP {})", resp.status()))
     }

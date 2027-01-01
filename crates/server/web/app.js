@@ -31,6 +31,14 @@
     YesNo: "Evet / Hayır",
   };
 
+  const DEVICE_ACTION_LABELS = {
+    shutdown: "Kapat",
+    reboot: "Yeniden Başlat",
+    cancel_shutdown: "Kapatmayı İptal Et",
+    lock_screen: "Ekranı Kilitle",
+    logout: "Oturumu Kapat",
+  };
+
   const state = {
     user: null,
     boards: [],
@@ -84,6 +92,7 @@
     screensTimer: null,
     screenshots: new Map(),
     lightboxBoardId: null,
+    dcTargetBoardIds: [],
     activeSignageTab: "lockscreen",
     signage: {
       settings: null,
@@ -108,6 +117,7 @@
 
     wsStatus: document.getElementById("ws-status"),
     wsStatusText: document.getElementById("ws-status-text"),
+    serverIpPill: document.getElementById("server-ip-pill"),
     voiceLiveBanner: document.getElementById("voice-live-banner"),
     voiceLiveBannerText: document.getElementById("voice-live-banner-text"),
     topbarVoiceStopBtn: document.getElementById("topbar-voice-stop-btn"),
@@ -176,6 +186,11 @@
     bulkGroupBar: document.getElementById("bulk-group-bar"),
     bulkAssignGroupSelect: document.getElementById("bulk-assign-group-select"),
     bulkAssignGroupBtn: document.getElementById("bulk-assign-group-btn"),
+    bulkControlBar: document.getElementById("bulk-control-bar"),
+    bulkWolBtn: document.getElementById("bulk-wol-btn"),
+    bulkLockBtn: document.getElementById("bulk-lock-btn"),
+    bulkRebootBtn: document.getElementById("bulk-reboot-btn"),
+    bulkShutdownBtn: document.getElementById("bulk-shutdown-btn"),
 
     screensSummary: document.getElementById("screens-summary"),
     screensLastRefresh: document.getElementById("screens-last-refresh"),
@@ -188,6 +203,19 @@
     screensGrid: document.getElementById("screens-grid"),
 
     renameBoardGroup: document.getElementById("rename-board-group"),
+    renameBoardMac: document.getElementById("rename-board-mac"),
+    renameBoardBroadcast: document.getElementById("rename-board-broadcast"),
+    renameBoardSubnet: document.getElementById("rename-board-subnet"),
+    deviceControlModal: document.getElementById("device-control-modal"),
+    deviceControlForm: document.getElementById("device-control-form"),
+    dcTargetSummary: document.getElementById("dc-target-summary"),
+    dcActionSelect: document.getElementById("dc-action-select"),
+    dcDelayWrap: document.getElementById("dc-delay-wrap"),
+    dcDelaySelect: document.getElementById("dc-delay-select"),
+    dcMessageWrap: document.getElementById("dc-message-wrap"),
+    dcMessageInput: document.getElementById("dc-message-input"),
+    dcError: document.getElementById("dc-error"),
+    dcSubmitBtn: document.getElementById("dc-submit-btn"),
     groupsModal: document.getElementById("groups-modal"),
     groupCreateForm: document.getElementById("group-create-form"),
     groupNameInput: document.getElementById("group-name-input"),
@@ -199,6 +227,7 @@
     lightboxTitle: document.getElementById("lightbox-title"),
     lightboxMeta: document.getElementById("lightbox-meta"),
     lightboxRefreshBtn: document.getElementById("lightbox-refresh-btn"),
+    lightboxVncBtn: document.getElementById("lightbox-vnc-btn"),
     lightboxDownloadLink: document.getElementById("lightbox-download-link"),
     lightboxImage: document.getElementById("lightbox-image"),
     lightboxEmpty: document.getElementById("lightbox-empty"),
@@ -396,7 +425,7 @@
     bindEvents();
     try {
       const me = await apiRequest("/api/me");
-      await enterApp(me.username);
+      await enterApp(me);
     } catch {
       dom.appView.classList.add("hidden");
       dom.loginView.classList.remove("hidden");
@@ -404,9 +433,30 @@
     }
   }
 
-  async function enterApp(username) {
+  function updateServerIpBadge(userInfo) {
+    if (!dom.serverIpPill) return;
+    const ip = userInfo && userInfo.server_ip ? String(userInfo.server_ip).trim() : "";
+    const port = userInfo && userInfo.server_port ? Number(userInfo.server_port) : null;
+    const addr = ip
+      ? port
+        ? `${ip}:${port}`
+        : ip
+      : window.location.host;
+    if (!addr) {
+      dom.serverIpPill.classList.add("hidden");
+      return;
+    }
+    dom.serverIpPill.dataset.addr = addr;
+    dom.serverIpPill.textContent = `🌐 ${addr}`;
+    dom.serverIpPill.title = `Sunucu IP: ${addr} (kopyalamak için tıklayın)`;
+    dom.serverIpPill.classList.remove("hidden");
+  }
+
+  async function enterApp(userInfo) {
+    const username = typeof userInfo === "string" ? userInfo : userInfo.username;
     state.user = username;
     dom.currentUser.textContent = username;
+    updateServerIpBadge(typeof userInfo === "object" ? userInfo : null);
     hideAlert(dom.loginError);
     dom.loginView.classList.add("hidden");
     dom.appView.classList.remove("hidden");
@@ -672,6 +722,28 @@
           renderSignageBoardStatuses();
         }
       }
+    } else if (evt.type === "DeviceControlUpdated") {
+      const label = DEVICE_ACTION_LABELS[evt.action] || evt.action || "Komut";
+      if (evt.ok) {
+        showToast(`${evt.board_name}: "${label}" komutu uygulandı.`, "success");
+      } else {
+        showToast(
+          `${evt.board_name}: "${label}" başarısız — ${evt.error || "Bilinmeyen hata"}`,
+          "error"
+        );
+      }
+    } else if (evt.type === "WolResultUpdated") {
+      if (evt.relay_ok === true) {
+        showToast(
+          `${evt.board_name}: VLAN rölesi (${evt.relay_board_name || "ajan"}) üzerinden uyandırma paketi gönderildi.`,
+          "success"
+        );
+      } else if (evt.relay_ok === false) {
+        showToast(
+          `${evt.board_name}: VLAN rölesi WoL hatası — ${evt.error || "Gönderilemedi"}`,
+          "error"
+        );
+      }
     }
   }
 
@@ -713,6 +785,9 @@
     dom.boardsSummary.textContent = `${totalOnline} / ${state.boards.length} çevrimiçi`;
     dom.selectedCountBadge.textContent = `${state.selectedBoardIds.size} seçili`;
     dom.bulkGroupBar.classList.toggle("hidden", state.selectedBoardIds.size === 0);
+    if (dom.bulkControlBar) {
+      dom.bulkControlBar.classList.toggle("hidden", state.selectedBoardIds.size === 0);
+    }
 
     dom.boardsList.replaceChildren();
 
@@ -817,10 +892,50 @@
       const actions = document.createElement("div");
       actions.className = "board-actions";
 
+      if (board.online) {
+        const vncBtn = document.createElement("button");
+        vncBtn.type = "button";
+        vncBtn.className = "btn-icon btn-icon-vnc";
+        vncBtn.title = "Yeni sekmede VNC ile uzaktan bağlan";
+        vncBtn.setAttribute("aria-label", `${board.name} VNC bağlantısı`);
+        vncBtn.textContent = "🖥️";
+        vncBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openVncTab(board, false);
+        });
+        actions.appendChild(vncBtn);
+
+        const powerBtn = document.createElement("button");
+        powerBtn.type = "button";
+        powerBtn.className = "btn-icon";
+        powerBtn.title = "Cihaz kontrolü (Kapat / Yeniden Başlat / Kilitle)";
+        powerBtn.setAttribute("aria-label", `${board.name} cihaz kontrolü`);
+        powerBtn.textContent = "⏻";
+        powerBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openDeviceControlModal([board.id], "shutdown");
+        });
+        actions.appendChild(powerBtn);
+      } else {
+        const wolBtn = document.createElement("button");
+        wolBtn.type = "button";
+        wolBtn.className = "btn-icon btn-icon-wol";
+        wolBtn.title = board.mac_address
+          ? `Wake-on-LAN ile uyandır (${board.mac_address})`
+          : "Wake-on-LAN (MAC adresi tanımlı değil — düzenleyerek ekleyebilirsiniz)";
+        wolBtn.setAttribute("aria-label", `${board.name} uyandır`);
+        wolBtn.textContent = "⚡";
+        wolBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          sendWolForBoards([board.id]);
+        });
+        actions.appendChild(wolBtn);
+      }
+
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "btn-icon";
-      editBtn.title = "Sınıf adını düzenle";
+      editBtn.title = "Tahta adı, grup ve MAC/ağ bilgilerini düzenle";
       editBtn.setAttribute("aria-label", `${board.name} adını düzenle`);
       editBtn.textContent = "✎";
       editBtn.addEventListener("click", (e) => {
@@ -2240,6 +2355,9 @@
     dom.renameBoardInput.value = board.name;
     syncGroupSelects();
     dom.renameBoardGroup.value = board.group_id || "";
+    if (dom.renameBoardMac) dom.renameBoardMac.value = board.mac_address || "";
+    if (dom.renameBoardBroadcast) dom.renameBoardBroadcast.value = board.broadcast_ip || "";
+    if (dom.renameBoardSubnet) dom.renameBoardSubnet.value = board.subnet_cidr || "";
     hideAlert(dom.renameError);
     openModal(dom.renameModal);
     dom.renameBoardInput.focus();
@@ -2251,6 +2369,13 @@
     const id = dom.renameBoardId.value;
     const name = dom.renameBoardInput.value.trim();
     const groupId = dom.renameBoardGroup.value || null;
+    const macAddress = dom.renameBoardMac ? dom.renameBoardMac.value.trim() || null : null;
+    const broadcastIp = dom.renameBoardBroadcast
+      ? dom.renameBoardBroadcast.value.trim() || null
+      : null;
+    const subnetCidr = dom.renameBoardSubnet
+      ? dom.renameBoardSubnet.value.trim() || null
+      : null;
 
     if (!name) {
       showAlert(dom.renameError, "Sınıf / tahta adı boş olamaz.");
@@ -2262,11 +2387,19 @@
         method: "PATCH",
         body: JSON.stringify({ name }),
       });
+      await apiRequest(`/api/boards/${encodeURIComponent(id)}/group`, {
+        method: "PATCH",
+        body: JSON.stringify({ group_id: groupId }),
+      });
       const updated = await apiRequest(
-        `/api/boards/${encodeURIComponent(id)}/group`,
+        `/api/boards/${encodeURIComponent(id)}/network`,
         {
           method: "PATCH",
-          body: JSON.stringify({ group_id: groupId }),
+          body: JSON.stringify({
+            mac_address: macAddress,
+            broadcast_ip: broadcastIp,
+            subnet_cidr: subnetCidr,
+          }),
         }
       );
       upsertBoard(updated);
@@ -2278,6 +2411,149 @@
       showToast("Tahta bilgileri güncellendi.", "success");
     } catch (err) {
       showAlert(dom.renameError, err.message || "Tahta güncellenemedi.");
+    }
+  }
+
+  /* ==================== VNC, WAKE-ON-LAN & CİHAZ KONTROLÜ ==================== */
+
+  async function openVncTab(board, viewOnly = false) {
+    if (!board || !board.online) {
+      showToast("VNC bağlantısı yalnızca çevrimiçi tahtalar için açılabilir.", "error");
+      return;
+    }
+    const win = window.open("about:blank", "_blank");
+    if (!win) {
+      showToast("Tarayıcı yeni sekme açılmasını engelledi. Lütfen açılır pencerelere izin verin.", "error");
+      return;
+    }
+    try {
+      const data = await apiRequest(
+        `/api/boards/${encodeURIComponent(board.id)}/vnc/session`,
+        {
+          method: "POST",
+          body: JSON.stringify({ view_only: Boolean(viewOnly) }),
+        }
+      );
+      win.location.href = data.url;
+    } catch (err) {
+      try {
+        win.close();
+      } catch {
+        // ignore
+      }
+      showToast(err.message || "VNC oturumu başlatılamadı.", "error");
+    }
+  }
+
+  async function sendWolForBoards(boardIds) {
+    const ids = [...new Set(boardIds)].filter(Boolean);
+    if (ids.length === 0) {
+      showToast("Uyandırmak için en az bir tahta seçin.", "error");
+      return;
+    }
+    try {
+      const data = await apiRequest("/api/boards/wol", {
+        method: "POST",
+        body: JSON.stringify({ board_ids: ids }),
+      });
+      const results = Array.isArray(data && data.results) ? data.results : [];
+      let okCount = 0;
+      let relayCount = 0;
+      const errors = [];
+      for (const r of results) {
+        if (r.error) {
+          errors.push(`${r.board_name}: ${r.error}`);
+        } else {
+          okCount++;
+          if (r.relay_board_id) relayCount++;
+        }
+      }
+      if (okCount > 0) {
+        const relayNote =
+          relayCount > 0
+            ? ` (${relayCount} tahta için VLAN rölesi kullanıldı)`
+            : " (sunucudan gönderildi; aynı VLAN'da açık röle tahta bulunamadı)";
+        showToast(`${okCount} tahtaya uyandırma paketi gönderildi${relayNote}.`, "success");
+      }
+      for (const errMsg of errors.slice(0, 3)) {
+        showToast(errMsg, "error");
+      }
+    } catch (err) {
+      showToast(err.message || "Wake-on-LAN gönderilemedi.", "error");
+    }
+  }
+
+  function updateDeviceControlModalVisibility() {
+    if (!dom.dcActionSelect) return;
+    const action = dom.dcActionSelect.value;
+    const hasDelay = action === "shutdown" || action === "reboot";
+    if (dom.dcDelayWrap) dom.dcDelayWrap.classList.toggle("hidden", !hasDelay);
+    if (dom.dcMessageWrap) dom.dcMessageWrap.classList.toggle("hidden", !hasDelay);
+  }
+
+  function openDeviceControlModal(boardIds, initialAction = "shutdown") {
+    const ids = [...new Set(boardIds)].filter(Boolean);
+    if (ids.length === 0) {
+      showToast("Cihaz kontrolü için en az bir tahta seçin.", "error");
+      return;
+    }
+    state.dcTargetBoardIds = ids;
+    const names = ids
+      .map((id) => {
+        const b = state.boards.find((x) => x.id === id);
+        return b ? b.name : id;
+      })
+      .slice(0, 5);
+    const extra = ids.length > 5 ? ` ve +${ids.length - 5} tahta` : "";
+    dom.dcTargetSummary.textContent = `Hedef (${ids.length} tahta): ${names.join(", ")}${extra}`;
+    dom.dcActionSelect.value = initialAction;
+    dom.dcDelaySelect.value = initialAction === "shutdown" || initialAction === "reboot" ? "30" : "0";
+    dom.dcMessageInput.value = "";
+    hideAlert(dom.dcError);
+    updateDeviceControlModalVisibility();
+    openModal(dom.deviceControlModal);
+  }
+
+  async function handleDeviceControlSubmit(event) {
+    event.preventDefault();
+    hideAlert(dom.dcError);
+    const boardIds = state.dcTargetBoardIds || [];
+    if (boardIds.length === 0) return;
+
+    const action = dom.dcActionSelect.value;
+    const hasDelay = action === "shutdown" || action === "reboot";
+    const delaySecs = hasDelay ? Number(dom.dcDelaySelect.value) || 0 : 0;
+    const message = hasDelay ? dom.dcMessageInput.value.trim() || null : null;
+
+    dom.dcSubmitBtn.disabled = true;
+    try {
+      const data = await apiRequest("/api/boards/control", {
+        method: "POST",
+        body: JSON.stringify({
+          board_ids: boardIds,
+          action,
+          delay_secs: delaySecs,
+          message,
+        }),
+      });
+      closeModal(dom.deviceControlModal);
+      const sent = (data.sent_boards || []).length;
+      const offline = (data.offline_boards || []).length;
+      const label = DEVICE_ACTION_LABELS[action] || action;
+      if (sent > 0) {
+        showToast(
+          `"${label}" komutu ${sent} açık tahtaya gönderildi${
+            offline > 0 ? ` (${offline} çevrimdışı atlandı)` : ""
+          }.`,
+          "success"
+        );
+      } else {
+        showToast("Seçili tahtaların hiçbiri çevrimiçi değil.", "error");
+      }
+    } catch (err) {
+      showAlert(dom.dcError, err.message || "Cihaz kontrol komutu gönderilemedi.");
+    } finally {
+      dom.dcSubmitBtn.disabled = false;
     }
   }
 
@@ -3279,11 +3555,22 @@
       leftInfo.textContent = parts.join(" • ") || (board.online ? "Açık" : "Kapalı");
 
       const rightInfo = document.createElement("span");
-      if (meta && meta.captured_at) {
-        rightInfo.textContent = formatTimeShort(meta.captured_at);
-      } else {
-        rightInfo.textContent = "—";
+      rightInfo.className = "screen-card-foot-right";
+      if (board.online) {
+        const cardVncBtn = document.createElement("button");
+        cardVncBtn.type = "button";
+        cardVncBtn.className = "btn btn-primary btn-xs";
+        cardVncBtn.textContent = "🖥️ VNC";
+        cardVncBtn.title = "Yeni sekmede VNC ile bağlan";
+        cardVncBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openVncTab(board, false);
+        });
+        rightInfo.appendChild(cardVncBtn);
       }
+      const timeSpan = document.createElement("span");
+      timeSpan.textContent = meta && meta.captured_at ? formatTimeShort(meta.captured_at) : "—";
+      rightInfo.appendChild(timeSpan);
 
       foot.appendChild(leftInfo);
       foot.appendChild(rightInfo);
@@ -3488,7 +3775,7 @@
           body: JSON.stringify({ username, password }),
         });
         dom.loginPassword.value = "";
-        await enterApp(res.username);
+        await enterApp(res);
       } catch (err) {
         showAlert(dom.loginError, err.message || "Giriş yapılamadı.");
       } finally {
@@ -3549,6 +3836,19 @@
       });
     }
 
+    if (dom.serverIpPill) {
+      dom.serverIpPill.addEventListener("click", async () => {
+        const addr = dom.serverIpPill.dataset.addr;
+        if (!addr) return;
+        try {
+          await navigator.clipboard.writeText(addr);
+          showToast(`Sunucu adresi kopyalandı: ${addr}`, "success");
+        } catch {
+          showToast(`Sunucu adresi: ${addr}`, "info");
+        }
+      });
+    }
+
     // Bilgisayar grupları olayları
     dom.boardGroupFilter.addEventListener("change", () => {
       state.boardGroupFilter = dom.boardGroupFilter.value;
@@ -3600,6 +3900,39 @@
         requestSingleHighResScreenshot(state.lightboxBoardId);
       }
     });
+    if (dom.lightboxVncBtn) {
+      dom.lightboxVncBtn.addEventListener("click", () => {
+        if (!state.lightboxBoardId) return;
+        const board = state.boards.find((b) => b.id === state.lightboxBoardId);
+        if (board) openVncTab(board, false);
+      });
+    }
+    if (dom.bulkWolBtn) {
+      dom.bulkWolBtn.addEventListener("click", () => {
+        sendWolForBoards([...state.selectedBoardIds]);
+      });
+    }
+    if (dom.bulkLockBtn) {
+      dom.bulkLockBtn.addEventListener("click", () => {
+        openDeviceControlModal([...state.selectedBoardIds], "lock_screen");
+      });
+    }
+    if (dom.bulkRebootBtn) {
+      dom.bulkRebootBtn.addEventListener("click", () => {
+        openDeviceControlModal([...state.selectedBoardIds], "reboot");
+      });
+    }
+    if (dom.bulkShutdownBtn) {
+      dom.bulkShutdownBtn.addEventListener("click", () => {
+        openDeviceControlModal([...state.selectedBoardIds], "shutdown");
+      });
+    }
+    if (dom.dcActionSelect) {
+      dom.dcActionSelect.addEventListener("change", updateDeviceControlModalVisibility);
+    }
+    if (dom.deviceControlForm) {
+      dom.deviceControlForm.addEventListener("submit", handleDeviceControlSubmit);
+    }
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         stopScreensTimer();

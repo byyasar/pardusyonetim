@@ -2,15 +2,20 @@
 
 pub mod break_board;
 pub mod config;
+pub mod device_control;
+pub mod discovery;
+pub mod embedded_vnc;
 pub mod exit_auth;
 pub mod file_receiver;
 pub mod lockscreen;
+pub mod network;
 pub mod popup_runner;
 pub mod screenshot;
 pub mod session;
 pub mod tray;
 pub mod tray_ipc;
 pub mod updater;
+pub mod vnc_tunnel;
 pub mod voice_player;
 pub mod ws_client;
 

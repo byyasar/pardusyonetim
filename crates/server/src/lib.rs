@@ -4,13 +4,17 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod device_control;
+pub mod discovery;
 pub mod media;
 pub mod screenshot;
 pub mod signage;
 pub mod state;
 pub mod static_files;
 pub mod updates;
+pub mod vnc;
 pub mod voice;
+pub mod wol;
 pub mod ws;
 
 use axum::extract::DefaultBodyLimit;
@@ -33,6 +37,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             patch(api::rename_board).delete(api::delete_board),
         )
         .route("/api/boards/{id}/group", patch(api::set_board_group))
+        .route("/api/boards/{id}/network", patch(api::update_board_network))
+        .route("/api/boards/wol", post(wol::send_wol_boards))
+        .route("/api/boards/control", post(device_control::dispatch_device_control))
+        .route("/api/boards/{id}/vnc/session", post(vnc::create_vnc_session))
         .route(
             "/api/boards/{id}/screenshot",
             get(screenshot::get_board_screenshot),
@@ -178,6 +186,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/ws/agent", get(ws::ws_agent_handler))
         .route("/ws/ui", get(ws::ws_ui_handler))
         .route("/ws/voice", get(voice::ws_voice_handler))
+        .route("/ws/vnc-ui/{session_id}", get(vnc::ws_vnc_ui_handler))
+        .route("/ws/vnc-agent/{session_id}", get(vnc::ws_vnc_agent_handler))
         .fallback(static_files::static_handler)
         .layer(DefaultBodyLimit::max(250 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())

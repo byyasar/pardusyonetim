@@ -48,6 +48,9 @@ struct BoardRow {
     group_id: Option<String>,
     group_name: Option<String>,
     group_color: Option<String>,
+    mac_address: Option<String>,
+    broadcast_ip: Option<String>,
+    subnet_cidr: Option<String>,
     last_seen_at: String,
     created_at: String,
 }
@@ -66,6 +69,9 @@ impl From<BoardRow> for BoardSummary {
             group_id: row.group_id,
             group_name: row.group_name,
             group_color: row.group_color,
+            mac_address: row.mac_address,
+            broadcast_ip: row.broadcast_ip,
+            subnet_cidr: row.subnet_cidr,
             last_seen_at: row.last_seen_at,
             created_at: row.created_at,
         }
@@ -194,13 +200,45 @@ impl Db {
         is_locked: bool,
         agent_version: &str,
     ) -> Result<BoardSummary, DbError> {
+        self.upsert_board_on_register_with_network(
+            board_id,
+            board_name,
+            hostname,
+            ip,
+            active_user,
+            is_locked,
+            agent_version,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Tahta ajanının ilk veya tekrar kaydını MAC/alt ağ bilgisiyle birlikte işler.
+    /// Ajanın boş (`None`) gönderdiği ağ alanları, yöneticinin elle girdiği mevcut değerleri silmez.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_board_on_register_with_network(
+        &self,
+        board_id: &str,
+        board_name: &str,
+        hostname: &str,
+        ip: &str,
+        active_user: Option<&str>,
+        is_locked: bool,
+        agent_version: &str,
+        mac_address: Option<&str>,
+        broadcast_ip: Option<&str>,
+        subnet_cidr: Option<&str>,
+    ) -> Result<BoardSummary, DbError> {
         let now = Utc::now().to_rfc3339();
         sqlx::query(
             r#"
             INSERT INTO boards (
-                id, name, hostname, ip, active_user, is_locked, online, agent_version, last_seen_at, created_at
+                id, name, hostname, ip, active_user, is_locked, online, agent_version,
+                mac_address, broadcast_ip, subnet_cidr, last_seen_at, created_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?8)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?11)
             ON CONFLICT(id) DO UPDATE SET
                 hostname = excluded.hostname,
                 ip = excluded.ip,
@@ -208,6 +246,9 @@ impl Db {
                 is_locked = excluded.is_locked,
                 online = 1,
                 agent_version = excluded.agent_version,
+                mac_address = COALESCE(excluded.mac_address, boards.mac_address),
+                broadcast_ip = COALESCE(excluded.broadcast_ip, boards.broadcast_ip),
+                subnet_cidr = COALESCE(excluded.subnet_cidr, boards.subnet_cidr),
                 last_seen_at = excluded.last_seen_at
             "#,
         )
@@ -218,6 +259,9 @@ impl Db {
         .bind(active_user)
         .bind(is_locked)
         .bind(agent_version)
+        .bind(mac_address)
+        .bind(broadcast_ip)
+        .bind(subnet_cidr)
         .bind(&now)
         .execute(&self.pool)
         .await?;
@@ -225,6 +269,34 @@ impl Db {
         self.get_board(board_id)
             .await?
             .ok_or_else(|| DbError::Sqlx(sqlx::Error::RowNotFound))
+    }
+
+    /// Tahtanın MAC adresi, broadcast IP ve subnet CIDR bilgisini yönetici tarafından günceller.
+    pub async fn update_board_network(
+        &self,
+        board_id: &str,
+        mac_address: Option<&str>,
+        broadcast_ip: Option<&str>,
+        subnet_cidr: Option<&str>,
+    ) -> Result<Option<BoardSummary>, DbError> {
+        let result = sqlx::query(
+            r#"
+            UPDATE boards
+            SET mac_address = ?1, broadcast_ip = ?2, subnet_cidr = ?3
+            WHERE id = ?4
+            "#,
+        )
+        .bind(mac_address)
+        .bind(broadcast_ip)
+        .bind(subnet_cidr)
+        .bind(board_id)
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_board(board_id).await
     }
 
     /// Tahtadan gelen heartbeat bilgisiyle aktif kullanıcı, kilit ve son görülme bilgisini günceller.
@@ -285,6 +357,7 @@ impl Db {
             SELECT
                 b.id, b.name, b.hostname, b.ip, b.active_user, b.is_locked, b.online,
                 b.agent_version, b.group_id, g.name AS group_name, g.color AS group_color,
+                b.mac_address, b.broadcast_ip, b.subnet_cidr,
                 b.last_seen_at, b.created_at
             FROM boards b
             LEFT JOIN board_groups g ON g.id = b.group_id
@@ -304,6 +377,7 @@ impl Db {
             SELECT
                 b.id, b.name, b.hostname, b.ip, b.active_user, b.is_locked, b.online,
                 b.agent_version, b.group_id, g.name AS group_name, g.color AS group_color,
+                b.mac_address, b.broadcast_ip, b.subnet_cidr,
                 b.last_seen_at, b.created_at
             FROM boards b
             LEFT JOIN board_groups g ON g.id = b.group_id
