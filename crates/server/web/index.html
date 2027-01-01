@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ETAP MYS — Akıllı Tahta Duyuru Paneli</title>
+  <title>ETAP MYS — Merkezi Yönetim Sistemi</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
         <div class="brand-badge">ETAP</div>
         <div>
           <h1>ETAP MYS</h1>
-          <p class="subtitle">Akıllı Tahta Duyuru ve Yönetim Paneli</p>
+          <p class="subtitle">Etkileşimli Tahta Merkezi Yönetim Sistemi</p>
         </div>
       </div>
 
@@ -52,56 +52,108 @@
     </div>
   </div>
 
-  <!-- Ana Yönetim Paneli -->
+  <!-- Ana Yönetim Paneli (ETAP MYS 2.0 — 3 Sütunlu Yerleşim) -->
   <div id="app-view" class="app-shell hidden">
-    <header class="topbar">
-      <div class="topbar-left">
+    <!-- 1. Sütun: Sol Kenar Menüsü -->
+    <aside class="app-sidebar" aria-label="Ana Menü">
+      <div class="sidebar-brand">
         <span class="brand-badge brand-badge-sm">ETAP</span>
-        <div class="topbar-title-group">
-          <h1 class="topbar-title">ETAP MYS</h1>
-          <span class="topbar-subtitle">Akıllı Tahta Yönetim Paneli</span>
+        <div class="sidebar-brand-text">
+          <strong class="sidebar-title">ETAP MYS</strong>
+          <span class="sidebar-subtitle">Merkezi Yönetim Sistemi</span>
         </div>
-        <nav class="main-nav-tabs" role="tablist" aria-label="Ana Görünümler">
-          <button
-            id="nav-tab-manage"
-            type="button"
-            role="tab"
-            aria-selected="true"
-            class="main-nav-tab active"
-            data-main-tab="manage"
-          >
-            📢 Duyuru &amp; Yönetim
-          </button>
-          <button
-            id="nav-tab-screens"
-            type="button"
-            role="tab"
-            aria-selected="false"
-            class="main-nav-tab"
-            data-main-tab="screens"
-          >
-            🖥️ Ekran Önizleme
-          </button>
-          <button
-            id="nav-tab-signage"
-            type="button"
-            role="tab"
-            aria-selected="false"
-            class="main-nav-tab"
-            data-main-tab="signage"
-          >
-            🖼️ Pano &amp; Teneffüs
-          </button>
-        </nav>
       </div>
 
-      <div class="topbar-right">
-        <div id="voice-live-banner" class="voice-live-pill hidden" role="status">
-          <span class="voice-pulse-dot"></span>
-          <span id="voice-live-banner-text">Canlı Anons</span>
-          <button id="topbar-voice-stop-btn" type="button" class="btn btn-danger btn-xs">
-            Durdur
-          </button>
+      <nav class="sidebar-nav" role="tablist" aria-label="Sayfalar">
+        <div class="sidebar-group-label">İLETİŞİM</div>
+        <button
+          id="nav-page-messages"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          class="sidebar-nav-btn active"
+          data-page="messages"
+        >
+          <span class="nav-icon">💬</span>
+          <span>Mesajlar</span>
+        </button>
+        <button
+          id="nav-page-voice"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="sidebar-nav-btn"
+          data-page="voice"
+        >
+          <span class="nav-icon">🎙️</span>
+          <span>Sesli Anons</span>
+        </button>
+
+        <div class="sidebar-group-label">İŞLEMLER</div>
+        <button
+          id="nav-page-screens"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="sidebar-nav-btn"
+          data-page="screens"
+        >
+          <span class="nav-icon">🖥️</span>
+          <span>Sınıf Görünümü</span>
+        </button>
+        <button
+          id="nav-page-signage"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="sidebar-nav-btn"
+          data-page="signage"
+        >
+          <span class="nav-icon">🖼️</span>
+          <span>Duyuru Panosu</span>
+        </button>
+        <button
+          id="nav-page-tools"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="sidebar-nav-btn"
+          data-page="tools"
+        >
+          <span class="nav-icon">📁</span>
+          <span>Araçlar</span>
+        </button>
+        <button
+          id="nav-page-power"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="sidebar-nav-btn"
+          data-page="power"
+        >
+          <span class="nav-icon">⏻</span>
+          <span>Güç ve Erişim</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-user-row">
+          <span id="current-user" class="sidebar-user-name"></span>
+          <button id="logout-btn" type="button" class="btn btn-ghost btn-xs">Çıkış</button>
+        </div>
+        <button id="theme-toggle-btn" type="button" class="sidebar-theme-btn">
+          <span id="theme-toggle-icon">🌙</span>
+          <span id="theme-toggle-label">Koyu temaya geç</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 2. Sütun: Sabit Cihaz Listesi Paneli -->
+    <aside class="devices-column" aria-label="Cihaz Listesi">
+      <div class="devices-conn-bar">
+        <div id="ws-status" class="ws-pill ws-disconnected" title="Canlı WebSocket bağlantı durumu">
+          <span class="status-dot"></span>
+          <span id="ws-status-text">Bağlanıyor...</span>
         </div>
         <button
           id="server-ip-pill"
@@ -109,104 +161,87 @@
           class="server-ip-pill hidden"
           title="Sunucu IP adresini kopyalamak için tıklayın"
         ></button>
-        <div id="ws-status" class="ws-pill ws-disconnected" title="Canlı WebSocket bağlantı durumu">
-          <span class="status-dot"></span>
-          <span id="ws-status-text">Bağlanıyor...</span>
-        </div>
-        <span id="current-user" class="user-pill"></span>
-        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Çıkış Yap</button>
       </div>
-    </header>
 
-    <main id="manage-view" class="workspace">
-      <!-- Sol Sütun: Cihaz Listesi -->
-      <section class="panel panel-boards" aria-label="Cihaz Listesi">
-        <div class="panel-header">
-          <div>
-            <h2>Cihaz Listesi</h2>
-            <p id="boards-summary" class="muted-text">0 / 0 çevrimiçi</p>
-          </div>
-          <span id="selected-count-badge" class="pill pill-info">0 seçili</span>
+      <div class="devices-section-header">
+        <span class="devices-section-title">CİHAZLAR</span>
+        <div class="devices-counts" title="Açık · Kapalı / Toplam">
+          <span class="count-dot-item"><span class="status-dot dot-online"></span><strong id="boards-online-count">0</strong></span>
+          <span class="count-dot-item"><span class="status-dot dot-offline"></span><strong id="boards-offline-count">0</strong></span>
+          <span class="count-total">/ <span id="boards-total-count">0</span></span>
+        </div>
+        <span id="boards-summary" class="sr-only">0 / 0 çevrimiçi</span>
+      </div>
+
+      <div class="devices-filter-stack">
+        <div class="devices-search-row">
+          <input
+            id="board-search-input"
+            type="search"
+            class="search-input"
+            placeholder="IP, sınıf, kullanıcı..."
+            aria-label="Cihazlarda ara"
+          >
         </div>
 
         <div class="group-filter-row">
           <select id="board-group-filter" class="select-input select-sm" aria-label="Grup filtresi">
-            <option value="__all__">Tüm Gruplar</option>
+            <option value="__all__">Tüm gruplar</option>
             <option value="__ungrouped__">Grupsuz</option>
           </select>
           <button id="manage-groups-btn" type="button" class="btn btn-secondary btn-sm" title="Bilgisayar gruplarını yönet">
-            ⚙️ Gruplar
+            ⚙️
           </button>
         </div>
 
-        <div class="toolbar">
-          <button id="select-all-btn" type="button" class="btn btn-secondary btn-sm">Tümü</button>
-          <button id="select-online-btn" type="button" class="btn btn-secondary btn-sm">Açık</button>
-          <button id="select-clear-btn" type="button" class="btn btn-ghost btn-sm">Temizle</button>
+        <div class="devices-select-bar">
+          <button id="select-all-btn" type="button" class="select-chip-btn" title="Görünen tüm tahtaları seç">☑ Tümü</button>
+          <button id="select-online-btn" type="button" class="select-chip-btn" title="Görünen açık tahtaları seç"><span class="status-dot dot-online"></span> Açık</button>
+          <button id="select-offline-btn" type="button" class="select-chip-btn" title="Görünen kapalı tahtaları seç"><span class="status-dot dot-offline"></span> Kapalı</button>
+          <button id="select-clear-btn" type="button" class="select-chip-btn select-chip-clear" title="Seçimi temizle">✕</button>
         </div>
 
         <div id="bulk-group-bar" class="bulk-group-bar hidden">
           <select id="bulk-assign-group-select" class="select-input select-sm" aria-label="Seçilileri gruba ata">
             <option value="">Grupsuz</option>
           </select>
-          <button id="bulk-assign-group-btn" type="button" class="btn btn-primary btn-sm">Gruba Ata</button>
+          <button id="bulk-assign-group-btn" type="button" class="btn btn-primary btn-xs">Gruba Ata</button>
         </div>
+      </div>
 
-        <div id="bulk-control-bar" class="bulk-control-bar hidden">
-          <button id="bulk-wol-btn" type="button" class="btn btn-secondary btn-xs" title="Seçili kapalı tahtaları Wake-on-LAN ile uyandır">⚡ Uyandır</button>
-          <button id="bulk-lock-btn" type="button" class="btn btn-secondary btn-xs" title="Seçili tahtaların ekranını kilitle">🔒 Kilitle</button>
-          <button id="bulk-reboot-btn" type="button" class="btn btn-warning btn-xs" title="Seçili tahtaları yeniden başlat">🔄 Yeniden Başlat</button>
-          <button id="bulk-shutdown-btn" type="button" class="btn btn-danger btn-xs" title="Seçili tahtaları kapat">⏻ Kapat</button>
+      <div id="boards-list" class="boards-list" role="list"></div>
+    </aside>
+
+    <!-- 3. Sütun: Ana İçerik Alanı -->
+    <div class="content-column">
+      <header class="content-header">
+        <div class="content-header-titles">
+          <h1 id="page-title" class="page-title">Mesajlar</h1>
+          <p id="page-subtitle" class="page-subtitle">Tahtaların ekranında açılır pencereyle mesaj gönderin; öğretmenlerin cevaplarını görün.</p>
         </div>
-
-        <div id="boards-list" class="boards-list" role="list"></div>
-      </section>
-
-      <!-- Sağ Sütun -->
-      <div class="right-column">
-        <!-- Sağ Üst: Yeni Duyuru / Canlı Sesli Anons -->
-        <section class="panel panel-compose" aria-label="Yeni Duyuru ve Sesli Anons">
-          <div class="compose-tabs" role="tablist" aria-label="Duyuru Türü">
-            <button
-              id="tab-btn-text"
-              type="button"
-              role="tab"
-              aria-selected="true"
-              class="compose-tab active"
-              data-compose-tab="text"
-            >
-              📝 Yazılı Duyuru
-            </button>
-            <button
-              id="tab-btn-voice"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              class="compose-tab"
-              data-compose-tab="voice"
-            >
-              🎙️ Sesli Anons
-            </button>
-            <button
-              id="tab-btn-file"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              class="compose-tab"
-              data-compose-tab="file"
-            >
-              📁 Dosya Gönder
+        <div class="content-header-right">
+          <div id="voice-live-banner" class="voice-live-pill hidden" role="status">
+            <span class="voice-pulse-dot"></span>
+            <span id="voice-live-banner-text">Canlı Anons</span>
+            <button id="topbar-voice-stop-btn" type="button" class="btn btn-danger btn-xs">
+              Durdur
             </button>
           </div>
+          <span id="selected-count-badge" class="pill pill-info">0 cihaz seçili</span>
+        </div>
+      </header>
 
-          <div id="text-compose-pane">
+      <main class="content-body">
+        <!-- SAYFA 1: MESAJLAR (Kılavuz Şekil 10.1) -->
+        <section id="page-messages" class="page-section" aria-label="Mesajlar">
+          <div id="text-compose-pane" class="panel panel-compose">
             <div class="panel-header">
               <div>
-                <h2>Yeni Duyuru</h2>
-                <p class="muted-text">Seçili akıllı tahtalara anlık mesaj gönderin</p>
+                <h2>Yeni Mesaj</h2>
+                <p class="muted-text">Seçili tahtaların ekranında açılır pencere olarak gösterilir; bütün tahtalar aynı anda alır.</p>
               </div>
               <div class="recent-picker">
-                <label for="recent-messages-select" class="sr-only">Son 10 Mesaj</label>
+                <label for="recent-messages-select" class="sr-only">Hazır / Son Mesajlar</label>
                 <select id="recent-messages-select" class="select-input">
                   <option value="">Son 10 Mesaj...</option>
                 </select>
@@ -214,102 +249,189 @@
             </div>
 
             <form id="announcement-form" class="compose-form" novalidate>
-            <div class="field">
-              <div class="field-label-row">
-                <label for="announcement-body">Duyuru Metni</label>
-                <span id="char-counter" class="char-counter">0 / 1000</span>
+              <div class="field">
+                <div class="field-label-row">
+                  <label for="announcement-body">Duyuru Metni</label>
+                  <span id="char-counter" class="char-counter">0 / 1000</span>
+                </div>
+                <textarea
+                  id="announcement-body"
+                  rows="3"
+                  placeholder="Öğretmenlere iletmek istediğiniz mesaj metnini yazın..."
+                ></textarea>
               </div>
-              <textarea
-                id="announcement-body"
-                rows="4"
-                placeholder="Öğretmenlere iletmek istediğiniz duyuru metnini yazın..."
-              ></textarea>
-            </div>
 
-            <div class="compose-options">
-              <fieldset class="reply-type-group">
-                <legend>Cevap Türü</legend>
-                <div class="radio-row">
-                  <label class="radio-chip">
-                    <input type="radio" name="reply_type" value="AckOnly" checked>
-                    <span>Cevapsız</span>
-                  </label>
-                  <label class="radio-chip">
-                    <input type="radio" name="reply_type" value="FreeText">
-                    <span>Cevap yazılsın</span>
-                  </label>
-                  <label class="radio-chip">
-                    <input type="radio" name="reply_type" value="YesNo">
-                    <span>Evet / Hayır</span>
-                  </label>
-                </div>
-              </fieldset>
-
-              <fieldset class="reply-type-group">
-                <legend>Gösterim Süresi</legend>
-                <div class="radio-row">
-                  <label class="radio-chip">
-                    <input type="radio" name="duration_mode" value="timed" checked>
-                    <span>Süreli</span>
-                  </label>
-                  <label class="radio-chip">
-                    <input type="radio" name="duration_mode" value="unlimited">
-                    <span>Süresiz</span>
-                  </label>
-                  <div id="timeout-secs-wrap" class="timeout-input-wrap">
-                    <input
-                      id="announcement-timeout-secs"
-                      type="number"
-                      min="5"
-                      max="3600"
-                      value="30"
-                      class="timeout-input"
-                      aria-label="Süre (saniye)"
-                    >
-                    <span class="muted-text">sn</span>
+              <div class="compose-options">
+                <fieldset class="reply-type-group">
+                  <legend>Cevap Türü</legend>
+                  <div class="radio-row">
+                    <label class="radio-chip">
+                      <input type="radio" name="reply_type" value="AckOnly" checked>
+                      <span>Cevapsız</span>
+                    </label>
+                    <label class="radio-chip">
+                      <input type="radio" name="reply_type" value="FreeText">
+                      <span>Cevap yazılsın</span>
+                    </label>
+                    <label class="radio-chip">
+                      <input type="radio" name="reply_type" value="YesNo">
+                      <span>Evet / Hayır</span>
+                    </label>
                   </div>
+                </fieldset>
+
+                <fieldset class="reply-type-group">
+                  <legend>Gösterim Süresi</legend>
+                  <div class="radio-row">
+                    <label class="radio-chip">
+                      <input type="radio" name="duration_mode" value="timed" checked>
+                      <span>Süreli</span>
+                    </label>
+                    <label class="radio-chip">
+                      <input type="radio" name="duration_mode" value="unlimited">
+                      <span>Süresiz</span>
+                    </label>
+                    <div id="timeout-secs-wrap" class="timeout-input-wrap">
+                      <input
+                        id="announcement-timeout-secs"
+                        type="number"
+                        min="5"
+                        max="3600"
+                        value="30"
+                        class="timeout-input"
+                        aria-label="Süre (saniye)"
+                      >
+                      <span class="muted-text">sn</span>
+                    </div>
+                  </div>
+                </fieldset>
+
+                <div class="compose-side-controls">
+                  <label class="checkbox-card" for="announcement-important">
+                    <input id="announcement-important" type="checkbox">
+                    <span class="important-label">⚠ Önemli</span>
+                  </label>
+
+                  <button
+                    id="edit-quick-replies-btn"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                  >
+                    Hızlı cevaplar...
+                  </button>
                 </div>
-              </fieldset>
+              </div>
 
-              <div class="compose-side-controls">
-                <label class="checkbox-card" for="announcement-important">
-                  <input id="announcement-important" type="checkbox">
-                  <span class="important-label">⚠ Önemli</span>
-                </label>
+              <div id="quick-replies-preview" class="quick-replies-preview hidden">
+                <span class="muted-text">Aktif hızlı cevaplar:</span>
+                <div id="quick-replies-chips" class="chip-list"></div>
+              </div>
 
-                <button
-                  id="edit-quick-replies-btn"
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                >
-                  Hızlı cevapları düzenle
+              <div class="compose-footer">
+                <div id="compose-hint" class="muted-text">
+                  Ortadaki listeden en az bir tahta seçin.
+                </div>
+                <button id="send-announcement-btn" type="submit" class="btn btn-primary">
+                  Seçili Tahtalara Gönder
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <section class="panel panel-history" aria-label="Gönderilen Mesajlar ve Cevaplar">
+            <div class="panel-header">
+              <div>
+                <h2>Gönderilen Mesajlar ve Cevaplar</h2>
+                <p class="muted-text">Bir mesaj seçin; her tahtanın durumu ve cevabı sağda görünür. Son 100 kayıt saklanır.</p>
+              </div>
+              <div class="history-actions">
+                <button id="retry-btn" type="button" class="btn btn-warning btn-sm" disabled>
+                  Ulaşılamayanlara Tekrar Gönder
+                </button>
+                <button id="export-csv-btn" type="button" class="btn btn-secondary btn-sm" disabled>
+                  Excel'e Aktar (CSV)
+                </button>
+                <button id="delete-announcement-btn" type="button" class="btn btn-danger btn-sm" disabled>
+                  🗑️ Sil
                 </button>
               </div>
             </div>
 
-            <div id="quick-replies-preview" class="quick-replies-preview hidden">
-              <span class="muted-text">Aktif hızlı cevaplar:</span>
-              <div id="quick-replies-chips" class="chip-list"></div>
-            </div>
+            <div class="history-split">
+              <aside class="announcements-sidebar">
+                <div id="announcements-list" class="announcements-list" role="list"></div>
+              </aside>
 
-            <div class="compose-footer">
-              <div id="compose-hint" class="muted-text">
-                Sol listeden en az bir tahta seçin.
+              <div class="delivery-detail">
+                <div id="no-announcement-selected" class="empty-state">
+                  Ayrıntıları ve canlı cevapları görmek için soldan bir mesaj seçin.
+                </div>
+
+                <div id="announcement-detail-content" class="detail-content hidden">
+                  <div class="detail-meta-card">
+                    <div class="detail-meta-top">
+                      <span id="detail-important-badge" class="badge badge-important hidden">⚠ ÖNEMLİ</span>
+                      <span id="detail-reply-type" class="badge badge-neutral"></span>
+                      <span id="detail-meta-info" class="muted-text"></span>
+                    </div>
+                    <p id="detail-body" class="detail-body"></p>
+                  </div>
+
+                  <div class="summary-counters">
+                    <div class="counter-card counter-read">
+                      <span class="counter-label">Okundu</span>
+                      <strong id="count-read">0</strong>
+                    </div>
+                    <div class="counter-card counter-replied">
+                      <span class="counter-label">Cevapladı</span>
+                      <strong id="count-replied">0</strong>
+                    </div>
+                    <div class="counter-card counter-yes">
+                      <span class="counter-label">Evet</span>
+                      <strong id="count-yes">0</strong>
+                    </div>
+                    <div class="counter-card counter-no">
+                      <span class="counter-label">Hayır</span>
+                      <strong id="count-no">0</strong>
+                    </div>
+                    <div class="counter-card counter-pending">
+                      <span class="counter-label">Bekleniyor</span>
+                      <strong id="count-pending">0</strong>
+                    </div>
+                    <div class="counter-card counter-unreachable">
+                      <span class="counter-label">Ulaşılamadı</span>
+                      <strong id="count-unreachable">0</strong>
+                    </div>
+                  </div>
+
+                  <div class="table-wrapper">
+                    <table class="deliveries-table">
+                      <thead>
+                        <tr>
+                          <th>Sınıf</th>
+                          <th>Öğretmen</th>
+                          <th>Durum</th>
+                          <th>Cevap</th>
+                          <th>Saat</th>
+                        </tr>
+                      </thead>
+                      <tbody id="deliveries-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
-              <button id="send-announcement-btn" type="submit" class="btn btn-primary">
-                Seçili Tahtalara Gönder
-              </button>
             </div>
-          </form>
-          </div>
+          </section>
+        </section>
 
-          <!-- Canlı Sesli Anons Sekmesi -->
-          <div id="voice-compose-pane" class="voice-pane hidden">
+        <!-- SAYFA 2: SESLİ ANONS -->
+        <section id="page-voice" class="page-section hidden" aria-label="Sesli Anons">
+          <div id="voice-compose-pane" class="panel voice-pane">
             <div class="panel-header">
               <div>
                 <h2>Canlı Mikrofon Anonsu</h2>
                 <p class="muted-text">
-                  Seçili çevrimiçi tahtaların hoparlörlerinden anlık sesli anons yapın
+                  Seçili çevrimiçi tahtaların hoparlörlerinden anlık sesli anons yapın.
                 </p>
               </div>
               <div id="voice-status-pill" class="voice-status-pill">
@@ -357,7 +479,7 @@
 
             <div class="compose-footer">
               <div id="voice-hint" class="muted-text">
-                Sol listeden en az bir açık tahta seçin.
+                Ortadaki listeden en az bir açık tahta seçin.
               </div>
               <div class="voice-action-buttons">
                 <button id="voice-start-btn" type="button" class="btn btn-primary">
@@ -369,7 +491,6 @@
               </div>
             </div>
 
-            <!-- Ses Kaydı Oluştur ve Gönder -->
             <div class="voice-recording-box">
               <div class="field-label-row">
                 <strong>⏺️ Ses Kaydı Oluştur ve Gönder</strong>
@@ -413,14 +534,320 @@
               </div>
             </div>
           </div>
+        </section>
 
-          <!-- Masaüstüne Dosya Gönder Sekmesi -->
-          <div id="file-compose-pane" class="file-pane hidden">
+        <!-- SAYFA 3: SINIF GÖRÜNÜMÜ (Kılavuz Şekil 7.1) -->
+        <section id="page-screens" class="page-section hidden" aria-label="Sınıf Görünümü">
+          <div id="screens-view" class="screens-workspace">
+            <section class="panel screens-toolbar-panel">
+              <div class="screens-toolbar">
+                <div class="screens-toolbar-left">
+                  <button id="screens-toggle-btn" type="button" class="btn btn-primary btn-sm">
+                    ▶️ Önizlemeyi Başlat
+                  </button>
+                  <button id="screens-refresh-btn" type="button" class="btn btn-secondary btn-sm">
+                    🔄 Ekranları Yenile
+                  </button>
+                  <span id="screens-last-refresh" class="muted-text">Henüz yenilenmedi</span>
+                </div>
+
+                <div class="screens-toolbar-controls">
+                  <select id="screens-group-filter" class="select-input select-sm" aria-label="Ekran grup filtresi">
+                    <option value="__all__">Tüm Gruplar</option>
+                    <option value="__ungrouped__">Grupsuz</option>
+                  </select>
+
+                  <label class="checkbox-card screens-online-check" for="screens-online-only">
+                    <input id="screens-online-only" type="checkbox" checked>
+                    <span>Sadece Açık</span>
+                  </label>
+
+                  <select id="screens-interval-select" class="select-input select-sm" aria-label="Yenileme aralığı">
+                    <option value="5">Her 5 sn</option>
+                    <option value="10" selected>Her 10 sn</option>
+                    <option value="30">Her 30 sn</option>
+                    <option value="60">Her 60 sn</option>
+                  </select>
+
+                  <select id="screens-size-select" class="select-input select-sm" aria-label="Kart boyutu">
+                    <option value="sm">Küçük</option>
+                    <option value="md" selected>Orta</option>
+                    <option value="lg">Büyük</option>
+                  </select>
+
+                  <span id="screens-summary" class="pill pill-info">0 tahta</span>
+                </div>
+              </div>
+            </section>
+
+            <section id="screens-grid" class="screens-grid screens-size-md" aria-live="polite"></section>
+          </div>
+        </section>
+
+        <!-- SAYFA 4: DUYURU PANOSU (Kılavuz Şekil 9.2 / 9.4) -->
+        <section id="page-signage" class="page-section hidden" aria-label="Duyuru Panosu">
+          <div id="signage-view" class="signage-workspace">
+            <section class="panel signage-topbar-panel">
+              <div class="signage-topbar">
+                <div>
+                  <h2>Kilit Ekranı &amp; Teneffüs Yayını</h2>
+                  <p class="muted-text">Tarih aralıklı kilit ekranı görselleri, tam ekran teneffüs slaytları ve kayan duyuru bandı</p>
+                </div>
+                <div class="signage-topbar-actions">
+                  <div class="manual-break-box">
+                    <input id="manual-break-mins" type="number" min="1" max="240" value="10" class="timeout-input" title="Süre (dakika)">
+                    <span class="muted-text">dk</span>
+                    <select id="manual-break-target" class="select-input select-sm" title="Hedef kapsamı">
+                      <option value="all">Tüm Tahtalar</option>
+                    </select>
+                    <button id="manual-break-start-btn" type="button" class="btn btn-primary btn-sm">
+                      ▶️ Panoyu Başlat
+                    </button>
+                    <button id="manual-break-stop-btn" type="button" class="btn btn-danger btn-sm hidden">
+                      ⏹️ Durdur
+                    </button>
+                  </div>
+                  <a href="/signage-player.html?preview=1" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">
+                    👁️ Önizleme
+                  </a>
+                  <button id="signage-settings-btn" type="button" class="btn btn-secondary btn-sm">
+                    ⚙️ Ayarlar
+                  </button>
+                </div>
+              </div>
+              <div id="manual-break-status" class="signage-live-banner hidden"></div>
+            </section>
+
+            <div class="compose-tabs signage-subtabs" role="tablist">
+              <button type="button" role="tab" class="compose-tab active" data-signage-tab="lockscreen" aria-selected="true">
+                🔒 Kilit Ekranı Panosu
+              </button>
+              <button type="button" role="tab" class="compose-tab" data-signage-tab="breaks" aria-selected="false">
+                ⏱️ Teneffüs Panosu &amp; Çizelge
+              </button>
+              <button type="button" role="tab" class="compose-tab" data-signage-tab="tickers" aria-selected="false">
+                📜 Kayan Duyuru Bandı
+              </button>
+            </div>
+
+            <section id="signage-pane-lockscreen" class="signage-pane">
+              <div class="signage-two-col">
+                <div class="panel">
+                  <h3>Yeni Kilit Ekranı Duyuru Görseli</h3>
+                  <p class="muted-text">Belirlenen tarih aralığında tahtaların kilit ekranına otomatik uygulanır, süre dolunca eski haline döner.</p>
+                  <form id="lockscreen-upload-form" class="signage-form" novalidate>
+                    <div class="field">
+                      <label for="ls-title">Başlık</label>
+                      <input id="ls-title" type="text" maxlength="100" placeholder="Örn: 1. Dönem Sınav Takvimi" required>
+                    </div>
+                    <div class="field">
+                      <label for="ls-file">Duyuru Görseli (JPG, PNG, WebP)</label>
+                      <input id="ls-file" type="file" accept="image/jpeg,image/png,image/webp" required>
+                    </div>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="ls-starts-at">Başlangıç Tarihi (Opsiyonel)</label>
+                        <input id="ls-starts-at" type="datetime-local">
+                      </div>
+                      <div class="field">
+                        <label for="ls-ends-at">Bitiş Tarihi (Opsiyonel)</label>
+                        <input id="ls-ends-at" type="datetime-local">
+                      </div>
+                    </div>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="ls-priority">Öncelik</label>
+                        <input id="ls-priority" type="number" value="0" min="-100" max="100">
+                      </div>
+                      <div class="field">
+                        <label for="ls-target">Hedef</label>
+                        <select id="ls-target" class="select-input">
+                          <option value="all">Tüm Tahtalar</option>
+                        </select>
+                      </div>
+                    </div>
+                    <button id="ls-upload-btn" type="submit" class="btn btn-primary">
+                      ⬆️ Görseli Yükle ve Yayınla
+                    </button>
+                  </form>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-header">
+                    <h3>Kilit Ekranı Görselleri</h3>
+                    <span id="ls-count-badge" class="pill pill-info">0 görsel</span>
+                  </div>
+                  <div id="lockscreen-posters-list" class="signage-cards-grid"></div>
+                  <div class="signage-status-section">
+                    <h4>Cihaz Senkronizasyon Durumu</h4>
+                    <div id="signage-board-statuses" class="signage-board-status-list"></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section id="signage-pane-breaks" class="signage-pane hidden">
+              <div class="signage-two-col">
+                <div class="panel">
+                  <div class="panel-header">
+                    <div>
+                      <h3>Zil / Teneffüs Saatleri</h3>
+                      <p class="muted-text">Bitiş saati aynı zamanda "Derse Kalan Süre" geri sayım hedefidir.</p>
+                    </div>
+                    <button id="seed-schedules-btn" type="button" class="btn btn-secondary btn-sm">
+                      📋 Örnek Program Ekle
+                    </button>
+                  </div>
+                  <form id="schedule-create-form" class="signage-form" novalidate>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="sch-label">Teneffüs Adı</label>
+                        <input id="sch-label" type="text" maxlength="60" placeholder="Örn: 1. Teneffüs" required>
+                      </div>
+                      <div class="field">
+                        <label for="sch-target">Hedef</label>
+                        <select id="sch-target" class="select-input">
+                          <option value="all">Tüm Tahtalar</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="sch-start">Başlangıç (HH:MM)</label>
+                        <input id="sch-start" type="time" value="09:10" required>
+                      </div>
+                      <div class="field">
+                        <label for="sch-end">Bitiş / Ders Başı (HH:MM)</label>
+                        <input id="sch-end" type="time" value="09:20" required>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>Geçerli Günler</label>
+                      <div id="sch-days-group" class="days-check-row">
+                        <label class="day-chip"><input type="checkbox" value="1" checked><span>Pzt</span></label>
+                        <label class="day-chip"><input type="checkbox" value="2" checked><span>Sal</span></label>
+                        <label class="day-chip"><input type="checkbox" value="4" checked><span>Çar</span></label>
+                        <label class="day-chip"><input type="checkbox" value="8" checked><span>Per</span></label>
+                        <label class="day-chip"><input type="checkbox" value="16" checked><span>Cum</span></label>
+                        <label class="day-chip"><input type="checkbox" value="32"><span>Cmt</span></label>
+                        <label class="day-chip"><input type="checkbox" value="64"><span>Paz</span></label>
+                      </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm">+ Zaman Dilimi Ekle</button>
+                  </form>
+
+                  <div id="schedules-list" class="schedules-list"></div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-header">
+                    <div>
+                      <h3>Pano Medya Listesi</h3>
+                      <p class="muted-text">Resim, Video (MP4/WebM) ve Sunum (PDF, PPTX, ODP)</p>
+                    </div>
+                    <div id="signage-caps-badges" class="caps-badges"></div>
+                  </div>
+                  <form id="media-upload-form" class="signage-form" novalidate>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="bm-title">Başlık</label>
+                        <input id="bm-title" type="text" maxlength="100" placeholder="Örn: Haftanın Duyuru Sunumu" required>
+                      </div>
+                      <div class="field">
+                        <label for="bm-duration">Slayt / Resim Süresi (sn)</label>
+                        <input id="bm-duration" type="number" min="3" max="600" value="10">
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="bm-file">Dosya Seç (JPG, PNG, WebP, GIF, MP4, WebM, PDF, PPTX, ODP)</label>
+                      <input id="bm-file" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.webm,.mov,.pdf,.pptx,.odp" required>
+                    </div>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="bm-starts-at">Başlangıç (Opsiyonel)</label>
+                        <input id="bm-starts-at" type="datetime-local">
+                      </div>
+                      <div class="field">
+                        <label for="bm-ends-at">Bitiş (Opsiyonel)</label>
+                        <input id="bm-ends-at" type="datetime-local">
+                      </div>
+                    </div>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="bm-target">Hedef</label>
+                        <select id="bm-target" class="select-input">
+                          <option value="all">Tüm Tahtalar</option>
+                        </select>
+                      </div>
+                      <div class="field signage-btn-align">
+                        <button id="bm-upload-btn" type="submit" class="btn btn-primary">
+                          ⬆️ Medyayı Yükle
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+
+                  <div id="break-media-list" class="signage-cards-grid"></div>
+                </div>
+              </div>
+            </section>
+
+            <section id="signage-pane-tickers" class="signage-pane hidden">
+              <div class="signage-two-col">
+                <div class="panel">
+                  <h3>Yeni Kayan Duyuru Ekle</h3>
+                  <p class="muted-text">Teneffüs panosunun alt şeridinde kesintisiz kayar (en fazla 300 karakter).</p>
+                  <form id="ticker-create-form" class="signage-form" novalidate>
+                    <div class="field">
+                      <label for="tk-text">Duyuru Metni</label>
+                      <textarea id="tk-text" rows="3" maxlength="300" placeholder="Örn: Cuma günü saat 15:00'te İstiklal Marşı töreni bahçede yapılacaktır." required></textarea>
+                    </div>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="tk-starts-at">Başlangıç (Opsiyonel)</label>
+                        <input id="tk-starts-at" type="datetime-local">
+                      </div>
+                      <div class="field">
+                        <label for="tk-ends-at">Bitiş (Opsiyonel)</label>
+                        <input id="tk-ends-at" type="datetime-local">
+                      </div>
+                    </div>
+                    <div class="signage-form-row">
+                      <div class="field">
+                        <label for="tk-priority">Öncelik</label>
+                        <input id="tk-priority" type="number" value="0" min="-100" max="100">
+                      </div>
+                      <div class="field">
+                        <label for="tk-target">Hedef</label>
+                        <select id="tk-target" class="select-input">
+                          <option value="all">Tüm Tahtalar</option>
+                        </select>
+                      </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary">+ Kayan Duyuru Ekle</button>
+                  </form>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-header">
+                    <h3>Kayan Duyuru Listesi</h3>
+                    <span id="tk-count-badge" class="pill pill-info">0 duyuru</span>
+                  </div>
+                  <div id="tickers-list" class="tickers-list"></div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- SAYFA 5: ARAÇLAR (Kılavuz Şekil 8.1) -->
+        <section id="page-tools" class="page-section hidden" aria-label="Araçlar">
+          <div id="file-compose-pane" class="panel file-pane">
             <div class="panel-header">
               <div>
-                <h2>Masaüstüne Dosya Gönder</h2>
+                <h2>Dosya Gönderimi</h2>
                 <p class="muted-text">
-                  Seçtiğiniz dosyayı seçili tahtaların Masaüstü (Desktop) klasörüne kaydedin
+                  Bilgisayarınızdaki dosyayı seçili tahtaların Masaüstü (Desktop) klasörüne gönderin.
                 </p>
               </div>
             </div>
@@ -444,7 +871,7 @@
 
             <div class="compose-footer">
               <div id="file-hint" class="muted-text">
-                Sol listeden en az bir tahta ve bir dosya seçin.
+                Ortadaki listeden en az bir tahta ve bir dosya seçin.
               </div>
               <button id="send-desktop-file-btn" type="button" class="btn btn-primary" disabled>
                 📤 Masaüstüne Gönder
@@ -461,402 +888,84 @@
           </div>
         </section>
 
-        <!-- Sağ Alt: Gönderilen Duyurular ve Canlı Cevap Tablosu -->
-        <section class="panel panel-history" aria-label="Gönderilen Duyurular ve Canlı Cevap Tablosu">
-          <div class="panel-header">
-            <div>
-              <h2>Gönderilen Duyurular ve Canlı Cevap Tablosu</h2>
-              <p class="muted-text">Son 100 duyuru ve anlık teslimat/yanıt takibi</p>
-            </div>
-            <div class="history-actions">
-              <button id="retry-btn" type="button" class="btn btn-warning btn-sm" disabled>
-                Ulaşılamayanlara Tekrar Gönder
-              </button>
-              <button id="export-csv-btn" type="button" class="btn btn-secondary btn-sm" disabled>
-                Excel'e Aktar (CSV)
-              </button>
-              <button id="delete-announcement-btn" type="button" class="btn btn-danger btn-sm" disabled>
-                🗑️ Duyuruyu Sil
-              </button>
-            </div>
-          </div>
-
-          <div class="history-split">
-            <aside class="announcements-sidebar">
-              <div id="announcements-list" class="announcements-list" role="list"></div>
-            </aside>
-
-            <div class="delivery-detail">
-              <div id="no-announcement-selected" class="empty-state">
-                Ayrıntıları ve canlı cevapları görmek için soldan bir duyuru seçin.
-              </div>
-
-              <div id="announcement-detail-content" class="detail-content hidden">
-                <div class="detail-meta-card">
-                  <div class="detail-meta-top">
-                    <span id="detail-important-badge" class="badge badge-important hidden">⚠ ÖNEMLİ</span>
-                    <span id="detail-reply-type" class="badge badge-neutral"></span>
-                    <span id="detail-meta-info" class="muted-text"></span>
-                  </div>
-                  <p id="detail-body" class="detail-body"></p>
-                </div>
-
-                <div class="summary-counters">
-                  <div class="counter-card counter-read">
-                    <span class="counter-label">Okundu</span>
-                    <strong id="count-read">0</strong>
-                  </div>
-                  <div class="counter-card counter-replied">
-                    <span class="counter-label">Cevapladı</span>
-                    <strong id="count-replied">0</strong>
-                  </div>
-                  <div class="counter-card counter-yes">
-                    <span class="counter-label">Evet</span>
-                    <strong id="count-yes">0</strong>
-                  </div>
-                  <div class="counter-card counter-no">
-                    <span class="counter-label">Hayır</span>
-                    <strong id="count-no">0</strong>
-                  </div>
-                  <div class="counter-card counter-pending">
-                    <span class="counter-label">Bekleniyor</span>
-                    <strong id="count-pending">0</strong>
-                  </div>
-                  <div class="counter-card counter-unreachable">
-                    <span class="counter-label">Ulaşılamadı</span>
-                    <strong id="count-unreachable">0</strong>
-                  </div>
-                </div>
-
-                <div class="table-wrapper">
-                  <table class="deliveries-table">
-                    <thead>
-                      <tr>
-                        <th>Sınıf</th>
-                        <th>Öğretmen</th>
-                        <th>Durum</th>
-                        <th>Cevap</th>
-                        <th>Zaman</th>
-                      </tr>
-                    </thead>
-                    <tbody id="deliveries-tbody"></tbody>
-                  </table>
+        <!-- SAYFA 6: GÜÇ VE ERİŞİM (Kılavuz Şekil 6.1) -->
+        <section id="page-power" class="page-section hidden" aria-label="Güç ve Uzaktan Erişim">
+          <div id="bulk-control-bar" class="power-grid">
+            <article class="panel power-card">
+              <div class="power-card-header">
+                <span class="power-card-icon power-icon-danger">⏻</span>
+                <div>
+                  <h2>Cihaz Kontrolü</h2>
+                  <p class="muted-text">Orta panelde seçili tahtalara uygulanır.</p>
                 </div>
               </div>
-            </div>
+              <div class="power-actions-grid">
+                <button id="bulk-shutdown-btn" type="button" class="btn btn-danger power-btn">
+                  ⏻ Kapat
+                </button>
+                <button id="bulk-reboot-btn" type="button" class="btn btn-primary power-btn">
+                  🔄 Yeniden Başlat
+                </button>
+                <button id="bulk-lock-btn" type="button" class="btn btn-secondary power-btn">
+                  🔒 Oturumu Kilitle
+                </button>
+                <button id="power-logout-btn" type="button" class="btn btn-secondary power-btn">
+                  🚪 Oturumu Kapat
+                </button>
+              </div>
+              <div class="power-card-footer-row">
+                <button id="power-cancel-shutdown-btn" type="button" class="btn btn-ghost btn-sm">
+                  ↩️ Zamanlanmış Kapatmayı İptal Et
+                </button>
+              </div>
+            </article>
+
+            <article class="panel power-card">
+              <div class="power-card-header">
+                <span class="power-card-icon power-icon-success">⚡</span>
+                <div>
+                  <h2>Wake-on-LAN</h2>
+                  <p class="muted-text">Kapalı tahtaları ağ üzerinden açar. MAC adresleri tahta bağlandığında otomatik kaydedilir.</p>
+                </div>
+              </div>
+              <div class="power-actions-stack">
+                <button id="bulk-wol-btn" type="button" class="btn btn-success power-btn btn-block">
+                  ⚡ Seçili Cihazları Uyandır
+                </button>
+              </div>
+              <p class="power-note">
+                Not: Tahtanın BIOS/UEFI ayarında "Wake on LAN" ve kablolu ağ bağlantısı açık olmalıdır.
+              </p>
+            </article>
+
+            <article class="panel power-card">
+              <div class="power-card-header">
+                <span class="power-card-icon power-icon-info">🖥️</span>
+                <div>
+                  <h2>VNC Uzaktan Erişim</h2>
+                  <p class="muted-text">"Kilitle ve Bağlan" tahtadaki dokunmatik girişi kapatır; siz çalışırken sınıf müdahale edemez.</p>
+                </div>
+              </div>
+              <div class="power-actions-grid">
+                <button id="power-vnc-btn" type="button" class="btn btn-primary power-btn">
+                  🖥️ VNC ile Bağlan
+                </button>
+                <button id="power-vnc-lock-btn" type="button" class="btn btn-warning power-btn">
+                  🔒 Kilitle ve Bağlan
+                </button>
+              </div>
+              <p class="power-note">
+                Orta listeden çevrimiçi bir tahta seçin; bağlantı şifreli WebSocket tüneliyle yeni sekmede açılır.
+              </p>
+            </article>
           </div>
         </section>
-      </div>
-    </main>
+      </main>
 
-    <!-- Yeni Ana Sekme: Ekran Önizleme -->
-    <main id="screens-view" class="screens-workspace hidden" aria-label="Ekran Önizleme">
-      <section class="panel screens-toolbar-panel">
-        <div class="screens-toolbar">
-          <div class="screens-toolbar-left">
-            <h2>Canlı Ekran Önizleme</h2>
-            <span id="screens-summary" class="pill pill-info">0 tahta</span>
-            <span id="screens-last-refresh" class="muted-text">Henüz yenilenmedi</span>
-          </div>
-
-          <div class="screens-toolbar-controls">
-            <select id="screens-group-filter" class="select-input select-sm" aria-label="Ekran grup filtresi">
-              <option value="__all__">Tüm Gruplar</option>
-              <option value="__ungrouped__">Grupsuz</option>
-            </select>
-
-            <label class="checkbox-card screens-online-check" for="screens-online-only">
-              <input id="screens-online-only" type="checkbox" checked>
-              <span>Sadece Açık</span>
-            </label>
-
-            <select id="screens-interval-select" class="select-input select-sm" aria-label="Yenileme aralığı">
-              <option value="5">Her 5 sn</option>
-              <option value="10" selected>Her 10 sn</option>
-              <option value="30">Her 30 sn</option>
-              <option value="60">Her 60 sn</option>
-            </select>
-
-            <select id="screens-size-select" class="select-input select-sm" aria-label="Kart boyutu">
-              <option value="sm">Küçük Kart</option>
-              <option value="md" selected>Orta Kart</option>
-              <option value="lg">Büyük Kart</option>
-            </select>
-
-            <button id="screens-toggle-btn" type="button" class="btn btn-primary btn-sm">
-              ▶️ Önizlemeyi Başlat
-            </button>
-
-            <button id="screens-refresh-btn" type="button" class="btn btn-secondary btn-sm">
-              🔄 Tek Kare Yenile
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section id="screens-grid" class="screens-grid screens-size-md" aria-live="polite"></section>
-    </main>
-
-    <!-- Duyuru Panosu (Kilit Ekranı) ve Teneffüs Panosu Sekmesi -->
-    <main id="signage-view" class="signage-workspace hidden" aria-label="Duyuru Panosu ve Teneffüs Panosu">
-      <!-- Üst Hızlı Kontrol Çubuğu -->
-      <section class="panel signage-topbar-panel">
-        <div class="signage-topbar">
-          <div>
-            <h2>Duyuru Panosu &amp; Teneffüs Panosu</h2>
-            <p class="muted-text">Kilit ekranı tarih aralıklı duyurular ve tam ekran teneffüs yayını</p>
-          </div>
-          <div class="signage-topbar-actions">
-            <div class="manual-break-box">
-              <input id="manual-break-mins" type="number" min="1" max="240" value="10" class="timeout-input" title="Süre (dakika)">
-              <span class="muted-text">dk</span>
-              <select id="manual-break-target" class="select-input select-sm" title="Hedef kapsamı">
-                <option value="all">Tüm Tahtalar</option>
-              </select>
-              <button id="manual-break-start-btn" type="button" class="btn btn-primary btn-sm">
-                ▶️ Panoyu Şimdi Başlat
-              </button>
-              <button id="manual-break-stop-btn" type="button" class="btn btn-danger btn-sm hidden">
-                ⏹️ Panoyu Durdur
-              </button>
-            </div>
-            <a href="/signage-player.html?preview=1" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">
-              👁️ Canlı Önizleme
-            </a>
-            <button id="signage-settings-btn" type="button" class="btn btn-secondary btn-sm">
-              ⚙️ Pano Ayarları
-            </button>
-          </div>
-        </div>
-        <div id="manual-break-status" class="signage-live-banner hidden"></div>
-      </section>
-
-      <!-- Alt Sekmeler -->
-      <div class="compose-tabs signage-subtabs" role="tablist">
-        <button type="button" role="tab" class="compose-tab active" data-signage-tab="lockscreen" aria-selected="true">
-          🔒 Kilit Ekranı Panosu
-        </button>
-        <button type="button" role="tab" class="compose-tab" data-signage-tab="breaks" aria-selected="false">
-          ⏱️ Teneffüs Panosu &amp; Çizelge
-        </button>
-        <button type="button" role="tab" class="compose-tab" data-signage-tab="tickers" aria-selected="false">
-          📜 Kayan Duyuru Bandı
-        </button>
-      </div>
-
-      <!-- Alt Sekme 1: Kilit Ekranı Duyuru Panosu -->
-      <section id="signage-pane-lockscreen" class="signage-pane">
-        <div class="signage-two-col">
-          <div class="panel">
-            <h3>Yeni Kilit Ekranı Duyuru Görseli</h3>
-            <p class="muted-text">Belirlenen tarih aralığında tahtaların kilit ekranına otomatik uygulanır, süre dolunca eski haline döner.</p>
-            <form id="lockscreen-upload-form" class="signage-form" novalidate>
-              <div class="field">
-                <label for="ls-title">Başlık</label>
-                <input id="ls-title" type="text" maxlength="100" placeholder="Örn: 1. Dönem Sınav Takvimi" required>
-              </div>
-              <div class="field">
-                <label for="ls-file">Duyuru Görseli (JPG, PNG, WebP)</label>
-                <input id="ls-file" type="file" accept="image/jpeg,image/png,image/webp" required>
-              </div>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="ls-starts-at">Başlangıç Tarihi (Opsiyonel)</label>
-                  <input id="ls-starts-at" type="datetime-local">
-                </div>
-                <div class="field">
-                  <label for="ls-ends-at">Bitiş Tarihi (Opsiyonel)</label>
-                  <input id="ls-ends-at" type="datetime-local">
-                </div>
-              </div>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="ls-priority">Öncelik</label>
-                  <input id="ls-priority" type="number" value="0" min="-100" max="100">
-                </div>
-                <div class="field">
-                  <label for="ls-target">Hedef</label>
-                  <select id="ls-target" class="select-input">
-                    <option value="all">Tüm Tahtalar</option>
-                  </select>
-                </div>
-              </div>
-              <button id="ls-upload-btn" type="submit" class="btn btn-primary">
-                ⬆️ Görseli Yükle ve Yayınla
-              </button>
-            </form>
-          </div>
-
-          <div class="panel">
-            <div class="panel-header">
-              <h3>Kilit Ekranı Görselleri</h3>
-              <span id="ls-count-badge" class="pill pill-info">0 görsel</span>
-            </div>
-            <div id="lockscreen-posters-list" class="signage-cards-grid"></div>
-            <div class="signage-status-section">
-              <h4>Cihaz Senkronizasyon Durumu</h4>
-              <div id="signage-board-statuses" class="signage-board-status-list"></div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Alt Sekme 2: Teneffüs Panosu & Çizelge -->
-      <section id="signage-pane-breaks" class="signage-pane hidden">
-        <div class="signage-two-col">
-          <!-- Sol: Zil / Teneffüs Saatleri -->
-          <div class="panel">
-            <div class="panel-header">
-              <div>
-                <h3>Zil / Teneffüs Saatleri</h3>
-                <p class="muted-text">Bitiş saati aynı zamanda "Derse Kalan Süre" geri sayım hedefidir.</p>
-              </div>
-              <button id="seed-schedules-btn" type="button" class="btn btn-secondary btn-sm">
-                📋 Örnek Program Ekle
-              </button>
-            </div>
-            <form id="schedule-create-form" class="signage-form" novalidate>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="sch-label">Teneffüs Adı</label>
-                  <input id="sch-label" type="text" maxlength="60" placeholder="Örn: 1. Teneffüs" required>
-                </div>
-                <div class="field">
-                  <label for="sch-target">Hedef</label>
-                  <select id="sch-target" class="select-input">
-                    <option value="all">Tüm Tahtalar</option>
-                  </select>
-                </div>
-              </div>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="sch-start">Başlangıç (HH:MM)</label>
-                  <input id="sch-start" type="time" value="09:10" required>
-                </div>
-                <div class="field">
-                  <label for="sch-end">Bitiş / Ders Başı (HH:MM)</label>
-                  <input id="sch-end" type="time" value="09:20" required>
-                </div>
-              </div>
-              <div class="field">
-                <label>Geçerli Günler</label>
-                <div id="sch-days-group" class="days-check-row">
-                  <label class="day-chip"><input type="checkbox" value="1" checked><span>Pzt</span></label>
-                  <label class="day-chip"><input type="checkbox" value="2" checked><span>Sal</span></label>
-                  <label class="day-chip"><input type="checkbox" value="4" checked><span>Çar</span></label>
-                  <label class="day-chip"><input type="checkbox" value="8" checked><span>Per</span></label>
-                  <label class="day-chip"><input type="checkbox" value="16" checked><span>Cum</span></label>
-                  <label class="day-chip"><input type="checkbox" value="32"><span>Cmt</span></label>
-                  <label class="day-chip"><input type="checkbox" value="64"><span>Paz</span></label>
-                </div>
-              </div>
-              <button type="submit" class="btn btn-primary btn-sm">+ Zaman Dilimi Ekle</button>
-            </form>
-
-            <div id="schedules-list" class="schedules-list"></div>
-          </div>
-
-          <!-- Sağ: Pano Medya Oynatma Listesi -->
-          <div class="panel">
-            <div class="panel-header">
-              <div>
-                <h3>Pano Medya Listesi</h3>
-                <p class="muted-text">Resim, Video (MP4/WebM) ve Sunum (PDF, PPTX, ODP)</p>
-              </div>
-              <div id="signage-caps-badges" class="caps-badges"></div>
-            </div>
-            <form id="media-upload-form" class="signage-form" novalidate>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="bm-title">Başlık</label>
-                  <input id="bm-title" type="text" maxlength="100" placeholder="Örn: Haftanın Duyuru Sunumu" required>
-                </div>
-                <div class="field">
-                  <label for="bm-duration">Slayt / Resim Süresi (sn)</label>
-                  <input id="bm-duration" type="number" min="3" max="600" value="10">
-                </div>
-              </div>
-              <div class="field">
-                <label for="bm-file">Dosya Seç (JPG, PNG, WebP, GIF, MP4, WebM, PDF, PPTX, ODP)</label>
-                <input id="bm-file" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.webm,.mov,.pdf,.pptx,.odp" required>
-              </div>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="bm-starts-at">Başlangıç (Opsiyonel)</label>
-                  <input id="bm-starts-at" type="datetime-local">
-                </div>
-                <div class="field">
-                  <label for="bm-ends-at">Bitiş (Opsiyonel)</label>
-                  <input id="bm-ends-at" type="datetime-local">
-                </div>
-              </div>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="bm-target">Hedef</label>
-                  <select id="bm-target" class="select-input">
-                    <option value="all">Tüm Tahtalar</option>
-                  </select>
-                </div>
-                <div class="field signage-btn-align">
-                  <button id="bm-upload-btn" type="submit" class="btn btn-primary">
-                    ⬆️ Medyayı Yükle
-                  </button>
-                </div>
-              </div>
-            </form>
-
-            <div id="break-media-list" class="signage-cards-grid"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Alt Sekme 3: Kayan Duyuru Bandı -->
-      <section id="signage-pane-tickers" class="signage-pane hidden">
-        <div class="signage-two-col">
-          <div class="panel">
-            <h3>Yeni Kayan Duyuru Ekle</h3>
-            <p class="muted-text">Teneffüs panosunun alt şeridinde kesintisiz kayar (en fazla 300 karakter).</p>
-            <form id="ticker-create-form" class="signage-form" novalidate>
-              <div class="field">
-                <label for="tk-text">Duyuru Metni</label>
-                <textarea id="tk-text" rows="3" maxlength="300" placeholder="Örn: Cuma günü saat 15:00'te İstiklal Marşı töreni bahçede yapılacaktır." required></textarea>
-              </div>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="tk-starts-at">Başlangıç (Opsiyonel)</label>
-                  <input id="tk-starts-at" type="datetime-local">
-                </div>
-                <div class="field">
-                  <label for="tk-ends-at">Bitiş (Opsiyonel)</label>
-                  <input id="tk-ends-at" type="datetime-local">
-                </div>
-              </div>
-              <div class="signage-form-row">
-                <div class="field">
-                  <label for="tk-priority">Öncelik</label>
-                  <input id="tk-priority" type="number" value="0" min="-100" max="100">
-                </div>
-                <div class="field">
-                  <label for="tk-target">Hedef</label>
-                  <select id="tk-target" class="select-input">
-                    <option value="all">Tüm Tahtalar</option>
-                  </select>
-                </div>
-              </div>
-              <button type="submit" class="btn btn-primary">+ Kayan Duyuru Ekle</button>
-            </form>
-          </div>
-
-          <div class="panel">
-            <div class="panel-header">
-              <h3>Kayan Duyuru Listesi</h3>
-              <span id="tk-count-badge" class="pill pill-info">0 duyuru</span>
-            </div>
-            <div id="tickers-list" class="tickers-list"></div>
-          </div>
-        </div>
-      </section>
-    </main>
+      <footer id="app-status-bar" class="status-bar" role="status">
+        <span id="app-status-text">Hazır</span>
+      </footer>
+    </div>
   </div>
 
   <!-- Modal: Pano Ayarları -->
