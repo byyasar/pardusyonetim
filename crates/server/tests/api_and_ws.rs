@@ -948,6 +948,8 @@ async fn test_voice_broadcast_and_stop() {
             sample_rate: 16_000,
             channels: 1,
             chime: true,
+            playback_mode: protocol::AudioPlaybackMode::AutoPlay,
+            title: Some("Canlı Anons — admin".to_string()),
         }
     );
 

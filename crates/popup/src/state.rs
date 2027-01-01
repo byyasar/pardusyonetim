@@ -110,6 +110,7 @@ mod tests {
             important: false,
             quick_replies: vec!["Tamam".to_string(), "Geliyorum".to_string()],
             timeout_secs,
+            audio_player: None,
         }
     }
 

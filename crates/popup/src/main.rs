@@ -7,6 +7,7 @@
 
 mod audio;
 mod layout;
+mod player;
 mod state;
 #[cfg(target_os = "windows")]
 mod win32_ui;
@@ -28,10 +29,12 @@ use eframe::egui::{
     ScrollArea, Stroke, TextEdit, Vec2, ViewportBuilder, ViewportCommand, WindowLevel,
 };
 #[cfg(not(target_os = "windows"))]
-use protocol::{DeliveryStatus, ReplyType, MAX_ANNOUNCEMENT_CHARS};
+use protocol::{AudioPlayerKind, AudioPlayerSpec, DeliveryStatus, ReplyType, MAX_ANNOUNCEMENT_CHARS};
 
 #[cfg(not(target_os = "windows"))]
 use crate::layout::{compute_layout, PopupLayoutSpec, ScreenSize};
+#[cfg(not(target_os = "windows"))]
+use crate::player::{format_mmss, ClipPlayer};
 #[cfg(not(target_os = "windows"))]
 use crate::state::PopupState;
 
@@ -71,7 +74,15 @@ fn main() {
         }
     };
 
-    audio::play_alert_sound(input.important);
+    // Canlı anons oynatıcı penceresinde sesi zaten ajan çaldığı için ek uyarı zili çalma.
+    let should_play_alert = match input.audio_player.as_ref().map(|p| &p.mode) {
+        Some(protocol::AudioPlayerKind::Live { .. }) => false,
+        Some(protocol::AudioPlayerKind::Clip { chime, .. }) => *chime,
+        None => true,
+    };
+    if should_play_alert {
+        audio::play_alert_sound(input.important);
+    }
 
     #[cfg(target_os = "windows")]
     let final_output = match win32_ui::run_windows_popup(input) {
@@ -93,6 +104,10 @@ fn main() {
 
 #[cfg(not(target_os = "windows"))]
 fn run_egui_popup(input: PopupInput) -> PopupOutput {
+    if let Some(audio_spec) = input.audio_player.clone() {
+        return run_egui_audio_player(audio_spec);
+    }
+
     let window_title = if input.important {
         "⚠ ÖNEMLİ DUYURU — ETAP MYS"
     } else {
@@ -626,5 +641,342 @@ impl PopupApp {
                 );
             });
         });
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_egui_audio_player(spec: AudioPlayerSpec) -> PopupOutput {
+    let is_live = matches!(spec.mode, AudioPlayerKind::Live { .. });
+    let window_title = if is_live {
+        "🔴 CANLI ANONS — ETAP MYS"
+    } else {
+        "🔊 Sesli Mesaj — ETAP MYS"
+    };
+    let initial_size = if is_live {
+        Vec2::new(500.0, 245.0)
+    } else {
+        Vec2::new(560.0, 305.0)
+    };
+
+    let output_slot: Arc<Mutex<Option<PopupOutput>>> = Arc::new(Mutex::new(None));
+    let output_for_app = Arc::clone(&output_slot);
+
+    let native_options = eframe::NativeOptions {
+        centered: true,
+        viewport: ViewportBuilder::default()
+            .with_title(window_title)
+            .with_inner_size(initial_size)
+            .with_min_inner_size(Vec2::new(420.0, 220.0))
+            .with_resizable(true)
+            .with_window_level(WindowLevel::AlwaysOnTop),
+        ..Default::default()
+    };
+
+    let run_result = eframe::run_native(
+        window_title,
+        native_options,
+        Box::new(move |cc| {
+            configure_visuals(&cc.egui_ctx);
+            Ok(Box::new(AudioPlayerApp::new(spec, output_for_app)))
+        }),
+    );
+
+    if let Err(err) = run_result {
+        eprintln!("ETAP MYS ses oynatıcı pencere hatası: {err}");
+        std::process::exit(1);
+    }
+
+    output_slot
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+        .unwrap_or(PopupOutput {
+            status: DeliveryStatus::Dismissed,
+            reply_text: None,
+        })
+}
+
+#[cfg(not(target_os = "windows"))]
+struct AudioPlayerApp {
+    spec: AudioPlayerSpec,
+    player: Option<ClipPlayer>,
+    load_error: Option<String>,
+    started_at: Instant,
+    output_slot: Arc<Mutex<Option<PopupOutput>>>,
+    closing: bool,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl AudioPlayerApp {
+    fn new(spec: AudioPlayerSpec, output_slot: Arc<Mutex<Option<PopupOutput>>>) -> Self {
+        let (player, load_error) = match &spec.mode {
+            AudioPlayerKind::Clip { wav_path, .. } => match ClipPlayer::from_file(wav_path) {
+                Ok(p) => (Some(p), None),
+                Err(e) => (None, Some(e)),
+            },
+            AudioPlayerKind::Live { .. } => (None, None),
+        };
+        Self {
+            spec,
+            player,
+            load_error,
+            started_at: Instant::now(),
+            output_slot,
+            closing: false,
+        }
+    }
+
+    fn finish_with(&mut self, ctx: &egui::Context, status: DeliveryStatus) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        if let Some(ref mut p) = self.player {
+            p.stop();
+        }
+        if let Ok(mut guard) = self.output_slot.lock() {
+            if guard.is_none() {
+                *guard = Some(PopupOutput {
+                    status,
+                    reply_text: None,
+                });
+            }
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl eframe::App for AudioPlayerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            self.finish_with(ctx, DeliveryStatus::Dismissed);
+            return;
+        }
+
+        ctx.request_repaint_after(Duration::from_millis(120));
+
+        let is_live = matches!(self.spec.mode, AudioPlayerKind::Live { .. });
+        let accent = if is_live { COLOR_IMPORTANT } else { COLOR_PRIMARY };
+        let banner_bg = if is_live {
+            COLOR_IMPORTANT_BG
+        } else {
+            COLOR_PRIMARY_BG
+        };
+
+        egui::TopBottomPanel::top("audio_player_header")
+            .frame(Frame::NONE.fill(banner_bg).inner_margin(Margin::symmetric(18, 12)))
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    Frame::NONE
+                        .fill(accent)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(if is_live { "● CANLI ANONS" } else { "🔊 SESLİ MESAJ" })
+                                    .font(FontId::proportional(14.0))
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                        });
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("ETAP MYS")
+                            .font(FontId::proportional(18.0))
+                            .strong()
+                            .color(accent),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close_btn = egui::Button::new(
+                            RichText::new("✕").font(FontId::proportional(18.0)).strong(),
+                        )
+                        .min_size(Vec2::new(38.0, 34.0))
+                        .fill(COLOR_CARD)
+                        .stroke(Stroke::new(1.0_f32, COLOR_BORDER))
+                        .corner_radius(CornerRadius::same(8));
+                        if ui.add(close_btn).clicked() {
+                            self.finish_with(ctx, DeliveryStatus::Dismissed);
+                        }
+                    });
+                });
+            });
+
+        egui::TopBottomPanel::bottom("audio_player_actions")
+            .frame(Frame::NONE.fill(COLOR_BG).inner_margin(Margin::symmetric(18, 14)))
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                if is_live {
+                    let mute_btn = egui::Button::new(
+                        RichText::new("🔇 Sesi Kapat")
+                            .font(FontId::proportional(19.0))
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .min_size(Vec2::new(ui.available_width(), 48.0))
+                    .fill(COLOR_DANGER)
+                    .corner_radius(CornerRadius::same(10));
+                    if ui.add(mute_btn).clicked() {
+                        self.finish_with(ctx, DeliveryStatus::Dismissed);
+                    }
+                } else {
+                    let is_playing = self
+                        .player
+                        .as_mut()
+                        .map(|p| p.is_playing())
+                        .unwrap_or(false);
+                    let has_player = self.player.is_some();
+                    let spacing = 10.0;
+                    let w = ui.available_width();
+                    let play_w = (w - spacing * 2.0) * 0.48;
+                    let other_w = (w - spacing * 2.0) * 0.26;
+
+                    ui.horizontal(|ui| {
+                        let play_label = if is_playing { "⏸ Duraklat" } else { "▶ Oynat" };
+                        let play_btn = egui::Button::new(
+                            RichText::new(play_label)
+                                .font(FontId::proportional(18.0))
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .min_size(Vec2::new(play_w.max(120.0), 48.0))
+                        .fill(if is_playing { COLOR_SUCCESS } else { COLOR_PRIMARY })
+                        .corner_radius(CornerRadius::same(10));
+
+                        if ui.add_enabled(has_player, play_btn).clicked() {
+                            if let Some(ref mut p) = self.player {
+                                p.toggle();
+                            }
+                        }
+
+                        ui.add_space(spacing);
+
+                        let restart_btn = egui::Button::new(
+                            RichText::new("↺ Baştan")
+                                .font(FontId::proportional(16.0))
+                                .strong()
+                                .color(COLOR_TEXT),
+                        )
+                        .min_size(Vec2::new(other_w.max(90.0), 48.0))
+                        .fill(COLOR_NEUTRAL_BTN)
+                        .corner_radius(CornerRadius::same(10));
+
+                        if ui.add_enabled(has_player, restart_btn).clicked() {
+                            if let Some(ref mut p) = self.player {
+                                p.restart();
+                            }
+                        }
+
+                        ui.add_space(spacing);
+
+                        let close_btn = egui::Button::new(
+                            RichText::new("Kapat")
+                                .font(FontId::proportional(16.0))
+                                .strong()
+                                .color(COLOR_TEXT),
+                        )
+                        .min_size(Vec2::new(other_w.max(80.0), 48.0))
+                        .fill(COLOR_CARD)
+                        .stroke(Stroke::new(1.0_f32, COLOR_BORDER))
+                        .corner_radius(CornerRadius::same(10));
+
+                        if ui.add(close_btn).clicked() {
+                            self.finish_with(ctx, DeliveryStatus::Read);
+                        }
+                    });
+                }
+            });
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(COLOR_BG).inner_margin(Margin::symmetric(18, 14)))
+            .show(ctx, |ui| {
+                Frame::NONE
+                    .fill(COLOR_CARD)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0_f32, COLOR_BORDER))
+                    .inner_margin(Margin::same(18))
+                    .show(ui, |ui| {
+                        ui.set_min_size(Vec2::new(
+                            (ui.available_width() - 36.0).max(120.0),
+                            (ui.available_height() - 36.0).max(70.0),
+                        ));
+
+                        ui.label(
+                            RichText::new(&self.spec.title)
+                                .font(FontId::proportional(20.0))
+                                .strong()
+                                .color(COLOR_TEXT),
+                        );
+
+                        if let Some(ref sub) = self.spec.subtitle {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(sub)
+                                    .font(FontId::proportional(14.5))
+                                    .color(COLOR_MUTED),
+                            );
+                        }
+
+                        ui.add_space(14.0);
+
+                        if is_live {
+                            let elapsed = self.started_at.elapsed().as_secs_f32();
+                            ui.label(
+                                RichText::new("Hoparlörden canlı sesli anons yayınlanıyor...")
+                                    .font(FontId::proportional(15.5))
+                                    .color(COLOR_TEXT),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!("Geçen süre: {}", format_mmss(elapsed)))
+                                    .font(FontId::proportional(15.0))
+                                    .strong()
+                                    .color(COLOR_IMPORTANT),
+                            );
+                        } else if let Some(ref err) = self.load_error {
+                            ui.label(
+                                RichText::new(format!("Ses yüklenemedi: {err}"))
+                                    .font(FontId::proportional(15.0))
+                                    .color(COLOR_DANGER),
+                            );
+                        } else if let Some(ref mut player) = self.player {
+                            let progress = player.progress();
+                            let elapsed = player.elapsed_secs();
+                            let total = player.duration_secs();
+
+                            ui.add(
+                                ProgressBar::new(progress)
+                                    .desired_height(12.0)
+                                    .fill(COLOR_PRIMARY)
+                                    .corner_radius(CornerRadius::same(6)),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format_mmss(elapsed))
+                                        .font(FontId::proportional(14.5))
+                                        .color(COLOR_MUTED),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format_mmss(total))
+                                            .font(FontId::proportional(14.5))
+                                            .color(COLOR_MUTED),
+                                    );
+                                });
+                            });
+
+                            if let Some(err) = player.audio_error() {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(err)
+                                        .font(FontId::proportional(13.0))
+                                        .color(COLOR_DANGER),
+                                );
+                            }
+                        }
+                    });
+            });
     }
 }

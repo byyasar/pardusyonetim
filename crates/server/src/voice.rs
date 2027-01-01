@@ -64,7 +64,7 @@ async fn handle_voice_socket(socket: WebSocket, state: Arc<AppState>, username: 
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // İlk olarak Start kontrol mesajını bekle
-    let (board_ids, sample_rate, chime) = loop {
+    let (board_ids, sample_rate, chime, playback_mode) = loop {
         match ws_rx.next().await {
             Some(Ok(Message::Text(text))) => {
                 match serde_json::from_str::<VoiceClientControl>(&text) {
@@ -72,6 +72,7 @@ async fn handle_voice_socket(socket: WebSocket, state: Arc<AppState>, username: 
                         board_ids,
                         sample_rate,
                         chime,
+                        playback_mode,
                     }) => {
                         if board_ids.is_empty() {
                             let _ = ws_tx
@@ -87,7 +88,7 @@ async fn handle_voice_socket(socket: WebSocket, state: Arc<AppState>, username: 
                             return;
                         }
                         let rate = sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE);
-                        break (board_ids, rate, chime);
+                        break (board_ids, rate, chime, playback_mode);
                     }
                     Ok(VoiceClientControl::Stop) => return,
                     Err(err) => {
@@ -117,7 +118,7 @@ async fn handle_voice_socket(socket: WebSocket, state: Arc<AppState>, username: 
     };
 
     let (session_id, target_boards, mut stop_rx) = state
-        .start_voice_session(username.clone(), board_ids, sample_rate, chime)
+        .start_voice_session(username.clone(), board_ids, sample_rate, chime, playback_mode)
         .await;
 
     if target_boards.is_empty() {

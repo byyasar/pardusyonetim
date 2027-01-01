@@ -13,7 +13,10 @@ use crate::vnc_tunnel::VncTunnelManager;
 use crate::voice_player::VoicePlayer;
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
-use protocol::{AgentToServer, BoardSignageConfig, PopupInput, ServerToAgent};
+use protocol::{
+    AgentToServer, AudioPlaybackMode, AudioPlayerKind, AudioPlayerSpec, BoardSignageConfig,
+    PopupInput, ReplyType, ServerToAgent,
+};
 use rand::Rng;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -621,6 +624,10 @@ async fn connect_and_run(
     reconnect_notify: &Notify,
     signage_tx: &mpsc::UnboundedSender<BoardSignageConfig>,
 ) -> Result<(), String> {
+    let live_voice_popup_cancel: Arc<
+        std::sync::Mutex<Option<(String, tokio::sync::oneshot::Sender<()>)>>,
+    > = Arc::new(std::sync::Mutex::new(None));
+
     let mut request = config
         .server_url
         .as_str()
@@ -741,6 +748,7 @@ async fn connect_and_run(
                                     important,
                                     quick_replies,
                                     timeout_secs,
+                                    audio_player: None,
                                 });
                             }
                             Ok(ServerToAgent::VoiceStart {
@@ -748,22 +756,82 @@ async fn connect_and_run(
                                 sample_rate,
                                 channels,
                                 chime,
+                                playback_mode,
+                                title,
                             }) => {
                                 let session = detect_session(config);
-                                voice_player.start(session_id, sample_rate, channels, chime, &session);
+                                voice_player.start(
+                                    session_id.clone(),
+                                    sample_rate,
+                                    channels,
+                                    chime,
+                                    &session,
+                                );
+                                // Varsa önceki canlı anons penceresini kapat
+                                if let Ok(mut guard) = live_voice_popup_cancel.lock() {
+                                    if let Some((_, prev_tx)) = guard.take() {
+                                        let _ = prev_tx.send(());
+                                    }
+                                }
+                                if playback_mode == AudioPlaybackMode::Player {
+                                    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+                                    if let Ok(mut guard) = live_voice_popup_cancel.lock() {
+                                        *guard = Some((session_id.clone(), cancel_tx));
+                                    }
+                                    let popup_bin = config.popup_bin.clone();
+                                    let vp = voice_player.clone();
+                                    let sid = session_id.clone();
+                                    let live_title = title
+                                        .filter(|t| !t.trim().is_empty())
+                                        .unwrap_or_else(|| "Canlı Sesli Anons".to_string());
+                                    tokio::spawn(async move {
+                                        let input = PopupInput {
+                                            announcement_id: sid.clone(),
+                                            body: String::new(),
+                                            reply_type: ReplyType::AckOnly,
+                                            important: true,
+                                            quick_replies: Vec::new(),
+                                            timeout_secs: 0,
+                                            audio_player: Some(AudioPlayerSpec {
+                                                title: live_title,
+                                                subtitle: None,
+                                                mode: AudioPlayerKind::Live {
+                                                    session_id: sid.clone(),
+                                                },
+                                            }),
+                                        };
+                                        let runner = ProcessPopupRunner::new(popup_bin);
+                                        if runner.run_cancellable(input, session, cancel_rx).await.is_some() {
+                                            // Öğretmen "Sesi Kapat" düğmesine bastı -> yerel sesi sustur
+                                            vp.stop(&sid);
+                                        }
+                                    });
+                                }
                             }
                             Ok(ServerToAgent::VoiceStop { session_id }) => {
                                 voice_player.stop(&session_id);
+                                if let Ok(mut guard) = live_voice_popup_cancel.lock() {
+                                    if let Some((active_sid, tx)) = guard.take() {
+                                        if active_sid == session_id {
+                                            let _ = tx.send(());
+                                        } else {
+                                            *guard = Some((active_sid, tx));
+                                        }
+                                    }
+                                }
                             }
                             Ok(ServerToAgent::PlayAudioClip {
                                 clip_id,
                                 download_path,
                                 sha256,
                                 chime,
+                                playback_mode,
+                                title,
                             }) => {
                                 let server_url = config.server_url.clone();
                                 let token = config.token.clone();
                                 let vp = voice_player.clone();
+                                let popup_bin = config.popup_bin.clone();
                                 let session = detect_session(config);
                                 tokio::spawn(async move {
                                     crate::file_receiver::download_and_play_audio_clip(
@@ -773,6 +841,9 @@ async fn connect_and_run(
                                         download_path,
                                         sha256,
                                         chime,
+                                        playback_mode,
+                                        title,
+                                        popup_bin,
                                         vp,
                                         session,
                                     )

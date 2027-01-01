@@ -9,7 +9,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 
-use protocol::{DeliveryStatus, PopupInput, PopupOutput, ReplyType, MAX_ANNOUNCEMENT_CHARS};
+use protocol::{
+    AudioPlayerKind, AudioPlayerSpec, DeliveryStatus, PopupInput, PopupOutput, ReplyType,
+    MAX_ANNOUNCEMENT_CHARS,
+};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
@@ -21,8 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowTextW, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, SendMessageW,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    BM_SETSTYLE, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL,
     ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MINMAXINFO,
     MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SW_SHOWNORMAL, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY,
@@ -32,6 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::layout::{compute_layout, normalize_crlf, PopupLayoutSpec, ScreenSize};
+use crate::player::{format_mmss, ClipPlayer};
 use crate::state::PopupState;
 
 const TIMER_ID: usize = 1;
@@ -131,6 +135,10 @@ unsafe fn query_work_area() -> RECT {
 }
 
 pub fn run_windows_popup(input: PopupInput) -> Result<PopupOutput, String> {
+    if let Some(audio_spec) = input.audio_player.clone() {
+        return run_windows_audio_player(audio_spec);
+    }
+
     unsafe {
         let hinstance = GetModuleHandleW(null());
         let class_name = to_wide("EtapMysPopupWindowClass");
@@ -856,4 +864,488 @@ unsafe fn fill_solid(hdc: HDC, rc: &RECT, color: COLORREF) {
         FillRect(hdc, rc, brush);
         DeleteObject(brush as _);
     }
+}
+
+/* ==================== WINDOWS SESLİ MESAJ / CANLI ANONS OYNATICI ==================== */
+
+const ID_AUDIO_PLAY: usize = 3001;
+const ID_AUDIO_RESTART: usize = 3002;
+const ID_AUDIO_CLOSE: usize = 3003;
+
+struct WinAudioPlayerData {
+    spec: AudioPlayerSpec,
+    is_live: bool,
+    player: Option<ClipPlayer>,
+    load_error: Option<String>,
+    started_at: Instant,
+    output: Option<PopupOutput>,
+    play_btn_hwnd: HWND,
+    font_title: HFONT,
+    font_body: HFONT,
+    font_btn: HFONT,
+    font_small: HFONT,
+}
+
+impl Drop for WinAudioPlayerData {
+    fn drop(&mut self) {
+        if let Some(ref mut p) = self.player {
+            p.stop();
+        }
+        unsafe {
+            for f in [
+                self.font_title,
+                self.font_body,
+                self.font_btn,
+                self.font_small,
+            ] {
+                if !f.is_null() {
+                    DeleteObject(f as _);
+                }
+            }
+        }
+    }
+}
+
+fn run_windows_audio_player(spec: AudioPlayerSpec) -> Result<PopupOutput, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(null());
+        let class_name = to_wide("EtapMysAudioPlayerClass");
+        let is_live = matches!(spec.mode, AudioPlayerKind::Live { .. });
+
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(audio_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let (player, load_error) = match &spec.mode {
+            AudioPlayerKind::Clip { wav_path, .. } => match ClipPlayer::from_file(wav_path) {
+                Ok(p) => (Some(p), None),
+                Err(e) => (None, Some(e)),
+            },
+            AudioPlayerKind::Live { .. } => (None, None),
+        };
+
+        let work = query_work_area();
+        let (outer_w, outer_h) = client_to_outer_size(if is_live { 500 } else { 560 }, if is_live { 245 } else { 300 });
+        let max_w = (work.right - work.left).max(360);
+        let max_h = (work.bottom - work.top).max(220);
+        let win_w = outer_w.min(max_w);
+        let win_h = outer_h.min(max_h);
+        let pos_x = work.left + ((max_w - win_w) / 2).max(0);
+        let pos_y = work.top + ((max_h - win_h) / 2).max(0);
+
+        let title = if is_live {
+            "CANLI ANONS — ETAP MYS"
+        } else {
+            "Sesli Mesaj — ETAP MYS"
+        };
+        let title_w = to_wide(title);
+
+        let mut data = Box::new(WinAudioPlayerData {
+            spec,
+            is_live,
+            player,
+            load_error,
+            started_at: Instant::now(),
+            output: None,
+            play_btn_hwnd: null_mut(),
+            font_title: make_font(20, 700),
+            font_body: make_font(18, 400),
+            font_btn: make_font(17, 700),
+            font_small: make_font(15, 400),
+        });
+        let data_ptr: *mut WinAudioPlayerData = &mut *data;
+
+        let hwnd = CreateWindowExW(
+            POPUP_WIN_EX_STYLE,
+            class_name.as_ptr(),
+            title_w.as_ptr(),
+            WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN | WS_VISIBLE,
+            pos_x,
+            pos_y,
+            win_w,
+            win_h,
+            null_mut(),
+            null_mut(),
+            hinstance,
+            data_ptr as _,
+        );
+        if hwnd.is_null() {
+            return Err("Win32 ses oynatıcı penceresi oluşturulamadı".to_string());
+        }
+
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, data_ptr as isize);
+
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
+        let cw = rc.right - rc.left;
+        let ch = rc.bottom - rc.top;
+        let btn_class = to_wide("BUTTON");
+
+        if data.is_live {
+            let mute_txt = to_wide("Sesi Kapat");
+            let mute_btn = CreateWindowExW(
+                0,
+                btn_class.as_ptr(),
+                mute_txt.as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+                20,
+                ch - 62,
+                cw - 40,
+                46,
+                hwnd,
+                ID_AUDIO_CLOSE as _,
+                hinstance,
+                null(),
+            );
+            SendMessageW(mute_btn, WM_SETFONT, data.font_btn as WPARAM, 1);
+        } else {
+            let gap = 10;
+            let total_w = cw - 40;
+            let play_w = (total_w - gap * 2) * 48 / 100;
+            let other_w = (total_w - gap * 2 - play_w) / 2;
+            let y = ch - 62;
+
+            let play_txt = to_wide("▶ Oynat");
+            let play_btn = CreateWindowExW(
+                0,
+                btn_class.as_ptr(),
+                play_txt.as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+                20,
+                y,
+                play_w,
+                46,
+                hwnd,
+                ID_AUDIO_PLAY as _,
+                hinstance,
+                null(),
+            );
+            SendMessageW(play_btn, WM_SETFONT, data.font_btn as WPARAM, 1);
+            data.play_btn_hwnd = play_btn;
+
+            let restart_txt = to_wide("↺ Baştan");
+            let restart_btn = CreateWindowExW(
+                0,
+                btn_class.as_ptr(),
+                restart_txt.as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                20 + play_w + gap,
+                y,
+                other_w,
+                46,
+                hwnd,
+                ID_AUDIO_RESTART as _,
+                hinstance,
+                null(),
+            );
+            SendMessageW(restart_btn, WM_SETFONT, data.font_btn as WPARAM, 1);
+
+            let close_txt = to_wide("Kapat");
+            let close_btn = CreateWindowExW(
+                0,
+                btn_class.as_ptr(),
+                close_txt.as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                20 + play_w + gap + other_w + gap,
+                y,
+                other_w,
+                46,
+                hwnd,
+                ID_AUDIO_CLOSE as _,
+                hinstance,
+                null(),
+            );
+            SendMessageW(close_btn, WM_SETFONT, data.font_btn as WPARAM, 1);
+        }
+
+        SetTimer(hwnd, TIMER_ID, 120, None);
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        Ok(data.output.take().unwrap_or(PopupOutput {
+            status: DeliveryStatus::Dismissed,
+            reply_text: None,
+        }))
+    }
+}
+
+unsafe fn update_play_button_label(data: &mut WinAudioPlayerData) {
+    if data.play_btn_hwnd.is_null() {
+        return;
+    }
+    let playing = data
+        .player
+        .as_mut()
+        .map(|p| p.is_playing())
+        .unwrap_or(false);
+    let txt = to_wide(if playing { "⏸ Duraklat" } else { "▶ Oynat" });
+    SetWindowTextW(data.play_btn_hwnd, txt.as_ptr());
+}
+
+unsafe extern "system" fn audio_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinAudioPlayerData;
+    match msg {
+        WM_TIMER => {
+            if !ptr.is_null() {
+                let data = &mut *ptr;
+                update_play_button_label(data);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_COMMAND => {
+            if !ptr.is_null() {
+                let data = &mut *ptr;
+                let cmd_id = wparam & 0xFFFF;
+                match cmd_id {
+                    ID_AUDIO_PLAY => {
+                        if let Some(ref mut p) = data.player {
+                            p.toggle();
+                        }
+                        update_play_button_label(data);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    ID_AUDIO_RESTART => {
+                        if let Some(ref mut p) = data.player {
+                            p.restart();
+                        }
+                        update_play_button_label(data);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    ID_AUDIO_CLOSE => {
+                        let status = if data.is_live {
+                            DeliveryStatus::Dismissed
+                        } else {
+                            DeliveryStatus::Read
+                        };
+                        if data.output.is_none() {
+                            data.output = Some(PopupOutput {
+                                status,
+                                reply_text: None,
+                            });
+                        }
+                        DestroyWindow(hwnd);
+                    }
+                    _ => {}
+                }
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !ptr.is_null() {
+                let data = &mut *ptr;
+                paint_audio_player(hwnd, hdc, data);
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_CLOSE => {
+            if !ptr.is_null() {
+                let data = &mut *ptr;
+                if data.output.is_none() {
+                    data.output = Some(PopupOutput {
+                        status: DeliveryStatus::Dismissed,
+                        reply_text: None,
+                    });
+                }
+            }
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn paint_audio_player(hwnd: HWND, hdc: HDC, data: &mut WinAudioPlayerData) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let cw = rc.right - rc.left;
+    let ch = rc.bottom - rc.top;
+
+    let accent = if data.is_live {
+        rgb(217, 56, 36)
+    } else {
+        rgb(24, 90, 157)
+    };
+    let banner_bg = if data.is_live {
+        rgb(254, 242, 240)
+    } else {
+        rgb(235, 243, 252)
+    };
+
+    fill_solid(hdc, &rc, rgb(245, 248, 252));
+    let header_rc = RECT {
+        left: 0,
+        top: 0,
+        right: cw,
+        bottom: 56,
+    };
+    fill_solid(hdc, &header_rc, banner_bg);
+    fill_solid(
+        hdc,
+        &RECT {
+            left: 0,
+            top: 0,
+            right: cw,
+            bottom: 4,
+        },
+        accent,
+    );
+
+    SetBkMode(hdc, TRANSPARENT as i32);
+    let prev_font = SelectObject(hdc, data.font_title as _);
+    SetTextColor(hdc, accent);
+    let mut hdr = to_wide(if data.is_live {
+        "● CANLI ANONS — ETAP MYS"
+    } else {
+        "SESLİ MESAJ — ETAP MYS"
+    });
+    let mut hdr_rc = RECT {
+        left: 20,
+        top: 16,
+        right: cw - 20,
+        bottom: 48,
+    };
+    DrawTextW(hdc, hdr.as_mut_ptr(), -1, &mut hdr_rc, DT_LEFT);
+
+    let card_rc = RECT {
+        left: 20,
+        top: 70,
+        right: cw - 20,
+        bottom: ch - 76,
+    };
+    fill_solid(hdc, &card_rc, rgb(255, 255, 255));
+    let border_brush = CreateSolidBrush(rgb(218, 226, 236));
+    if !border_brush.is_null() {
+        FrameRect(hdc, &card_rc, border_brush);
+        DeleteObject(border_brush as _);
+    }
+
+    SelectObject(hdc, data.font_title as _);
+    SetTextColor(hdc, rgb(20, 27, 38));
+    let mut title_w = to_wide(&data.spec.title);
+    let mut title_rc = RECT {
+        left: card_rc.left + 16,
+        top: card_rc.top + 14,
+        right: card_rc.right - 16,
+        bottom: card_rc.top + 44,
+    };
+    DrawTextW(
+        hdc,
+        title_w.as_mut_ptr(),
+        -1,
+        &mut title_rc,
+        DT_LEFT | DT_WORDBREAK,
+    );
+
+    SelectObject(hdc, data.font_small as _);
+    if data.is_live {
+        SetTextColor(hdc, rgb(86, 99, 117));
+        let mut info_w = to_wide("Hoparlörden canlı sesli anons yayınlanıyor...");
+        let mut info_rc = RECT {
+            left: card_rc.left + 16,
+            top: card_rc.top + 48,
+            right: card_rc.right - 16,
+            bottom: card_rc.top + 74,
+        };
+        DrawTextW(hdc, info_w.as_mut_ptr(), -1, &mut info_rc, DT_LEFT);
+
+        let elapsed = data.started_at.elapsed().as_secs_f32();
+        SetTextColor(hdc, accent);
+        let mut time_w = to_wide(&format!("Geçen süre: {}", format_mmss(elapsed)));
+        let mut time_rc = RECT {
+            left: card_rc.left + 16,
+            top: card_rc.top + 76,
+            right: card_rc.right - 16,
+            bottom: card_rc.bottom - 10,
+        };
+        DrawTextW(hdc, time_w.as_mut_ptr(), -1, &mut time_rc, DT_LEFT);
+    } else if let Some(ref err) = data.load_error {
+        SetTextColor(hdc, rgb(192, 57, 43));
+        let mut err_w = to_wide(&format!("Ses yüklenemedi: {err}"));
+        let mut err_rc = RECT {
+            left: card_rc.left + 16,
+            top: card_rc.top + 52,
+            right: card_rc.right - 16,
+            bottom: card_rc.bottom - 12,
+        };
+        DrawTextW(
+            hdc,
+            err_w.as_mut_ptr(),
+            -1,
+            &mut err_rc,
+            DT_LEFT | DT_WORDBREAK,
+        );
+    } else if let Some(ref mut p) = data.player {
+        let bar_bg = RECT {
+            left: card_rc.left + 16,
+            top: card_rc.top + 58,
+            right: card_rc.right - 16,
+            bottom: card_rc.top + 72,
+        };
+        fill_solid(hdc, &bar_bg, rgb(226, 232, 240));
+        let prog = p.progress();
+        let bar_w = ((bar_bg.right - bar_bg.left) as f32 * prog) as i32;
+        if bar_w > 0 {
+            fill_solid(
+                hdc,
+                &RECT {
+                    left: bar_bg.left,
+                    top: bar_bg.top,
+                    right: bar_bg.left + bar_w,
+                    bottom: bar_bg.bottom,
+                },
+                accent,
+            );
+        }
+
+        let elapsed = p.elapsed_secs();
+        let total = p.duration_secs();
+        SetTextColor(hdc, rgb(86, 99, 117));
+        let mut t_w = to_wide(&format!("{} / {}", format_mmss(elapsed), format_mmss(total)));
+        let mut t_rc = RECT {
+            left: card_rc.left + 16,
+            top: card_rc.top + 80,
+            right: card_rc.right - 16,
+            bottom: card_rc.bottom - 10,
+        };
+        DrawTextW(hdc, t_w.as_mut_ptr(), -1, &mut t_rc, DT_LEFT);
+    }
+
+    SelectObject(hdc, prev_font);
 }

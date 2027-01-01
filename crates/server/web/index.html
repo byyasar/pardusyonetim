@@ -465,6 +465,20 @@
               </label>
             </div>
 
+            <fieldset class="reply-type-group voice-mode-group">
+              <legend>Canlı Anons Oynatma Modu</legend>
+              <div class="radio-row">
+                <label class="radio-chip">
+                  <input type="radio" name="voice_playback_mode" value="auto_play" checked>
+                  <span>🔊 Otomatik Oynat</span>
+                </label>
+                <label class="radio-chip">
+                  <input type="radio" name="voice_playback_mode" value="player">
+                  <span>🎛️ Tahtada Oynatıcı Göster (Sesi Kapat kontrollü)</span>
+                </label>
+              </div>
+            </fieldset>
+
             <div class="voice-meter-box" aria-label="Mikrofon Ses Seviyesi">
               <div class="field-label-row">
                 <span class="muted-text">Mikrofon Seviyesi</span>
@@ -499,6 +513,20 @@
               <p class="muted-text">
                 Mikrofondan ses kaydı alın, dinleyip onayladıktan sonra seçili tahtalara gönderin.
               </p>
+
+              <fieldset class="reply-type-group voice-mode-group">
+                <legend>Sesli Mesaj Oynatma Modu</legend>
+                <div class="radio-row">
+                  <label class="radio-chip">
+                    <input type="radio" name="rec_playback_mode" value="auto_play" checked>
+                    <span>🔊 Otomatik Oynat</span>
+                  </label>
+                  <label class="radio-chip">
+                    <input type="radio" name="rec_playback_mode" value="player">
+                    <span>🎛️ Tahtada Oynatıcı Göster (Oynat / Duraklat / Tekrar)</span>
+                  </label>
+                </div>
+              </fieldset>
 
               <div class="rec-controls-row">
                 <input

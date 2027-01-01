@@ -1062,6 +1062,16 @@
     }
   }
 
+  function getSelectedVoicePlaybackMode() {
+    const checked = document.querySelector('input[name="voice_playback_mode"]:checked');
+    return checked && checked.value === "player" ? "player" : "auto_play";
+  }
+
+  function getSelectedRecPlaybackMode() {
+    const checked = document.querySelector('input[name="rec_playback_mode"]:checked');
+    return checked && checked.value === "player" ? "player" : "auto_play";
+  }
+
   function getSelectedOnlineBoardIds() {
     const onlineSet = new Set(
       state.boards.filter((b) => b.online).map((b) => b.id)
@@ -1326,6 +1336,7 @@
           board_ids: targetBoards,
           sample_rate: VOICE_TARGET_SAMPLE_RATE,
           chime: dom.voiceChimeCheckbox.checked,
+          playback_mode: getSelectedVoicePlaybackMode(),
         })
       );
     });
@@ -1660,9 +1671,11 @@
 
     dom.recSendBtn.disabled = true;
     try {
+      const recMode = getSelectedRecPlaybackMode();
       const params = new URLSearchParams({
         board_ids: targetBoards.join(","),
         chime: String(dom.voiceChimeCheckbox.checked),
+        playback_mode: recMode,
       });
       const recName = dom.recNameInput.value.trim();
       if (recName) {
@@ -1687,7 +1700,9 @@
       }
       dom.recNameInput.value = "";
       showToast(
-        `Ses kaydı ${payload ? payload.sent_count : targetBoards.length} tahtaya gönderildi.`,
+        recMode === "player"
+          ? `Sesli mesaj oynatıcısı ${payload ? payload.sent_count : targetBoards.length} tahtada açıldı.`
+          : `Ses kaydı ${payload ? payload.sent_count : targetBoards.length} tahtaya gönderildi.`,
         "success"
       );
     } catch (err) {
@@ -1705,15 +1720,19 @@
       return;
     }
     try {
+      const recMode = getSelectedRecPlaybackMode();
       const res = await apiRequest(`/api/voice/recordings/${encodeURIComponent(clip.id)}/play`, {
         method: "POST",
         body: JSON.stringify({
           board_ids: targetBoards,
           chime: dom.voiceChimeCheckbox.checked,
+          playback_mode: recMode,
         }),
       });
       showToast(
-        `"${clip.name}" ${res.sent_count} tahtada çalınıyor.`,
+        recMode === "player"
+          ? `"${clip.name}" ${res.sent_count} tahtada oynatıcı olarak açıldı.`
+          : `"${clip.name}" ${res.sent_count} tahtada çalınıyor.`,
         "success"
       );
     } catch (err) {

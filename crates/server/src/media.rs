@@ -80,6 +80,8 @@ pub struct UploadRecordingQuery {
     pub chime: bool,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub playback_mode: protocol::AudioPlaybackMode,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +89,8 @@ pub struct ReplayRecordingRequest {
     pub board_ids: Vec<String>,
     #[serde(default = "default_true")]
     pub chime: bool,
+    #[serde(default)]
+    pub playback_mode: protocol::AudioPlaybackMode,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,6 +175,8 @@ pub async fn upload_and_play_recording(
                     download_path: download_path.clone(),
                     sha256: sha256.clone(),
                     chime: query.chime,
+                    playback_mode: query.playback_mode,
+                    title: Some(name.clone()),
                 },
             )
             .await;
@@ -258,6 +264,8 @@ pub async fn replay_recording(
                     download_path: download_path.clone(),
                     sha256: clip.sha256.clone(),
                     chime: req.chime,
+                    playback_mode: req.playback_mode,
+                    title: Some(clip.name.clone()),
                 },
             )
             .await;

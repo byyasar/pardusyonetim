@@ -33,6 +33,92 @@ impl ProcessPopupRunner {
     pub fn new(popup_bin: PathBuf) -> Self {
         Self { popup_bin }
     }
+
+    /// Popup sürecini dışarıdan iptal edilebilir (`oneshot`) şekilde çalıştırır.
+    /// İptal sinyali gelirse çocuk süreç sonlandırılır ve `None` döner;
+    /// kullanıcı kendi kapatırsa `Some(PopupOutput)` döner.
+    pub async fn run_cancellable(
+        &self,
+        input: PopupInput,
+        session: SessionInfo,
+        cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Option<PopupOutput> {
+        let mut cmd = Command::new(&self.popup_bin);
+        cmd.env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        for key in ALLOWED_POPUP_ENV_VARS {
+            if let Ok(val) = std::env::var(key) {
+                cmd.env(key, val);
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(ref display) = session.display {
+                cmd.env("DISPLAY", display);
+            }
+            if let Some(ref xauth) = session.xauthority {
+                cmd.env("XAUTHORITY", xauth);
+            }
+            if let Some(ref runtime_dir) = session.xdg_runtime_dir {
+                cmd.env("XDG_RUNTIME_DIR", runtime_dir);
+            }
+            if is_running_as_root() {
+                if let (Some(uid), Some(gid)) = (session.uid, session.gid) {
+                    cmd.uid(uid);
+                    cmd.gid(gid);
+                    if let Some(ref home) = session.home_dir {
+                        cmd.env("HOME", home);
+                    }
+                    if let Some(ref user) = session.active_user {
+                        cmd.env("USER", user);
+                    }
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        let _ = &session;
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                warn!(popup_bin = %self.popup_bin.display(), "Canlı anons popup başlatılamadı: {err}");
+                return None;
+            }
+        };
+
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Ok(payload) = serde_json::to_vec(&input) {
+                let _ = stdin.write_all(&payload).await;
+                let _ = stdin.shutdown().await;
+            }
+            drop(stdin);
+        }
+
+        let mut stdout = child.stdout.take();
+        tokio::select! {
+            _ = cancel_rx => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                None
+            }
+            _ = child.wait() => {
+                let mut buf = Vec::new();
+                if let Some(ref mut out) = stdout {
+                    let _ = out.read_to_end(&mut buf).await;
+                }
+                let output = serde_json::from_slice::<PopupOutput>(&buf).unwrap_or(PopupOutput {
+                    status: DeliveryStatus::Dismissed,
+                    reply_text: None,
+                });
+                Some(output)
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

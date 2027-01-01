@@ -164,6 +164,7 @@ fn sample_popup_input(id: &str) -> PopupInput {
         important: false,
         quick_replies: vec![],
         timeout_secs: 30,
+        audio_player: None,
     }
 }
 
@@ -400,6 +401,7 @@ printf '{\"status\":\"Read\",\"reply_text\":null}'
         important: false,
         quick_replies: vec![],
         timeout_secs: 2,
+        audio_player: None,
     };
 
     let output = tokio::time::timeout(
@@ -451,6 +453,7 @@ fi
         important: false,
         quick_replies: vec![],
         timeout_secs: 2,
+        audio_player: None,
     };
 
     let output = tokio::time::timeout(

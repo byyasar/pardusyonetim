@@ -217,6 +217,7 @@ impl AppState {
         requested_board_ids: Vec<String>,
         sample_rate: u32,
         chime: bool,
+        playback_mode: protocol::AudioPlaybackMode,
     ) -> (String, Vec<String>, watch::Receiver<bool>) {
         // Yinelenen tahta kimliklerini temizle ve yalnızca çevrimiçi olanları hedefle
         let mut seen = HashSet::new();
@@ -263,6 +264,7 @@ impl AppState {
             }
         }
 
+        let announcement_title = format!("Canlı Anons — {}", new_state.started_by.as_deref().unwrap_or("Yönetici"));
         // Yeni hedef tahtalara VoiceStart gönder
         for board_id in &target_boards {
             let _ = self
@@ -273,6 +275,8 @@ impl AppState {
                         sample_rate,
                         channels: 1,
                         chime,
+                        playback_mode,
+                        title: Some(announcement_title.clone()),
                     },
                 )
                 .await;

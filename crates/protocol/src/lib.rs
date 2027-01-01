@@ -317,6 +317,10 @@ pub enum ServerToAgent {
         sample_rate: u32,
         channels: u16,
         chime: bool,
+        #[serde(default)]
+        playback_mode: AudioPlaybackMode,
+        #[serde(default)]
+        title: Option<String>,
     },
     VoiceStop {
         session_id: String,
@@ -326,6 +330,10 @@ pub enum ServerToAgent {
         download_path: String,
         sha256: String,
         chime: bool,
+        #[serde(default)]
+        playback_mode: AudioPlaybackMode,
+        #[serde(default)]
+        title: Option<String>,
     },
     SaveDesktopFile {
         transfer_id: String,
@@ -362,6 +370,42 @@ pub enum ServerToAgent {
     Ping,
 }
 
+/// Sesli mesaj veya canlı anonsun tahtada nasıl oynatılacağı.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioPlaybackMode {
+    /// Tahtada hoparlörden hemen arka planda otomatik çalar.
+    #[default]
+    AutoPlay,
+    /// Tahta ekranında etkileşimli oynatıcı veya canlı anons kontrol penceresi gösterir.
+    Player,
+}
+
+/// `popup` ikilisinin ses oynatıcı / canlı anons modunda açılması için yapılandırma.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AudioPlayerKind {
+    /// Kayıtlı WAV ses mesajı oynatıcısı (▶ Oynat / ⏸ Duraklat / ↺ Baştan / ✕ Kapat).
+    Clip {
+        wav_path: String,
+        #[serde(default = "default_voice_chime")]
+        chime: bool,
+    },
+    /// Canlı mikrofon anonsu göstergesi ve yerel susturma penceresi.
+    Live {
+        session_id: String,
+    },
+}
+
+/// `PopupInput` içinde ses oynatıcı pencere bilgisi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioPlayerSpec {
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    pub mode: AudioPlayerKind,
+}
+
 /// Web paneli canlı sesli anons durumu (REST `/api/voice/status` ve `/ws/ui`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct VoiceState {
@@ -382,6 +426,8 @@ pub enum VoiceClientControl {
         sample_rate: u32,
         #[serde(default = "default_voice_chime")]
         chime: bool,
+        #[serde(default)]
+        playback_mode: AudioPlaybackMode,
     },
     Stop,
 }
@@ -775,6 +821,8 @@ pub struct PopupInput {
     pub important: bool,
     pub quick_replies: Vec<String>,
     pub timeout_secs: u32,
+    #[serde(default)]
+    pub audio_player: Option<AudioPlayerSpec>,
 }
 
 /// `popup` sürecinin stdout'a yazdığı JSON yanıtı.
@@ -1036,6 +1084,7 @@ mod tests {
             important: true,
             quick_replies: vec![],
             timeout_secs: 300,
+            audio_player: None,
         };
         let input_json = serde_json::to_string(&input).expect("serialize PopupInput");
         let decoded_input: PopupInput =
@@ -1169,6 +1218,8 @@ mod tests {
             sample_rate: 16_000,
             channels: 1,
             chime: true,
+            playback_mode: AudioPlaybackMode::Player,
+            title: Some("Canlı Anons — admin".to_string()),
         };
         let start_json = serde_json::to_string(&start).unwrap();
         assert_eq!(
@@ -1206,6 +1257,21 @@ mod tests {
                 board_ids: vec!["b1".to_string()],
                 sample_rate: 16_000,
                 chime: true,
+                playback_mode: AudioPlaybackMode::AutoPlay,
+            }
+        );
+
+        let ctrl_player: VoiceClientControl = serde_json::from_str(
+            r#"{"type":"Start","board_ids":["b1"],"playback_mode":"player"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ctrl_player,
+            VoiceClientControl::Start {
+                board_ids: vec!["b1".to_string()],
+                sample_rate: 16_000,
+                chime: true,
+                playback_mode: AudioPlaybackMode::Player,
             }
         );
 
@@ -1214,11 +1280,30 @@ mod tests {
             download_path: "/api/agent/clips/clip-1".to_string(),
             sha256: "abc123".to_string(),
             chime: true,
+            playback_mode: AudioPlaybackMode::Player,
+            title: Some("Teneffüs Duyurusu".to_string()),
         };
         let clip_json = serde_json::to_string(&clip).unwrap();
         assert_eq!(
             serde_json::from_str::<ServerToAgent>(&clip_json).unwrap(),
             clip
+        );
+
+        // Eski istemci uyumluluğu: playback_mode ve title olmadan ayrıştırma
+        let legacy_clip: ServerToAgent = serde_json::from_str(
+            r#"{"type":"PlayAudioClip","clip_id":"c1","download_path":"/p","sha256":"h","chime":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy_clip,
+            ServerToAgent::PlayAudioClip {
+                clip_id: "c1".to_string(),
+                download_path: "/p".to_string(),
+                sha256: "h".to_string(),
+                chime: true,
+                playback_mode: AudioPlaybackMode::AutoPlay,
+                title: None,
+            }
         );
 
         let save = ServerToAgent::SaveDesktopFile {

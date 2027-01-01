@@ -189,6 +189,7 @@ mod tests {
             important: false,
             quick_replies,
             timeout_secs: 60,
+            audio_player: None,
         }
     }
 

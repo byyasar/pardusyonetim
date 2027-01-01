@@ -1,9 +1,12 @@
 //! Sunucudan ses kaydı (WAV) indirip çalma ve tahta Masaüstü klasörüne dosya kaydetme modülü.
 
+use crate::popup_runner::{PopupRunner, ProcessPopupRunner};
 use crate::session::SessionInfo;
 use crate::updater::{sha256_hex, ws_url_to_http_base};
 use crate::voice_player::VoicePlayer;
-use protocol::AgentToServer;
+use protocol::{
+    AgentToServer, AudioPlaybackMode, AudioPlayerKind, AudioPlayerSpec, PopupInput, ReplyType,
+};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -113,7 +116,8 @@ async fn download_from_server(
     Ok(bytes)
 }
 
-/// Sunucudan WAV ses kaydını indirir ve `VoicePlayer` ile arka planda çalar.
+/// Sunucudan WAV ses kaydını indirir; `AutoPlay` modunda arka planda çalar,
+/// `Player` modunda tahta ekranında etkileşimli ses oynatıcı penceresini açar.
 #[allow(clippy::too_many_arguments)]
 pub async fn download_and_play_audio_clip(
     server_ws_url: String,
@@ -122,12 +126,64 @@ pub async fn download_and_play_audio_clip(
     download_path: String,
     sha256: String,
     chime: bool,
+    playback_mode: AudioPlaybackMode,
+    title: Option<String>,
+    popup_bin: PathBuf,
     voice_player: VoicePlayer,
     session: SessionInfo,
 ) {
     match download_from_server(&server_ws_url, &token, &download_path, &sha256).await {
         Ok(bytes) => match parse_wav_pcm16(&bytes) {
             Ok((sample_rate, channels, pcm_slice)) => {
+                if playback_mode == AudioPlaybackMode::Player {
+                    let safe_id: String = clip_id
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect();
+                    let tmp_path = std::env::temp_dir()
+                        .join(format!("etap-mys-clip-{safe_id}.wav"));
+                    if let Err(err) = tokio::fs::write(&tmp_path, &bytes).await {
+                        warn!(%clip_id, "Geçici WAV dosyası yazılamadı: {err}");
+                        return;
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &tmp_path,
+                            std::fs::Permissions::from_mode(0o644),
+                        );
+                    }
+                    let display_title = title
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or_else(|| "Sesli Mesaj".to_string());
+                    info!(
+                        %clip_id,
+                        path = %tmp_path.display(),
+                        "Ses kaydı indirildi, tahtada oynatıcı penceresi açılıyor"
+                    );
+                    let input = PopupInput {
+                        announcement_id: clip_id.clone(),
+                        body: String::new(),
+                        reply_type: ReplyType::AckOnly,
+                        important: false,
+                        quick_replies: Vec::new(),
+                        timeout_secs: 0,
+                        audio_player: Some(AudioPlayerSpec {
+                            title: display_title,
+                            subtitle: Some("Dinlemek için Oynat düğmesine dokunun.".to_string()),
+                            mode: AudioPlayerKind::Clip {
+                                wav_path: tmp_path.to_string_lossy().to_string(),
+                                chime,
+                            },
+                        }),
+                    };
+                    let runner = ProcessPopupRunner::new(popup_bin);
+                    let _ = runner.run(input, session).await;
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return;
+                }
+
                 info!(
                     %clip_id,
                     sample_rate,
