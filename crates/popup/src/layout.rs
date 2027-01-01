@@ -122,7 +122,7 @@ pub fn compute_layout(input: &PopupInput, screen: ScreenSize) -> PopupLayoutSpec
 
     let max_h_ratio = if screen_h <= 800.0 { 0.90 } else { 0.85 };
     let max_window_h = (screen_h * max_h_ratio).max(220.0);
-    let min_h = (chrome_h + 120.0).min(max_window_h).min(360.0).max(220.0);
+    let min_h = (chrome_h + 120.0).min(max_window_h).max(220.0);
 
     let desired_h = chrome_h + estimated_body_height.max(120.0);
     let needs_scroll = desired_h > max_window_h;
@@ -237,6 +237,9 @@ mod tests {
         assert!(spec.window_h <= 768.0 * 0.90 + 0.5);
         assert!(spec.needs_scroll);
         assert!(spec.estimated_body_height >= 120.0);
+        // chrome_h (368 px) + en az 120 px gövde alanı = 488 px; min_h kromdan küçük olamaz
+        assert!(spec.min_h >= 488.0, "min_h={} < 488.0", spec.min_h);
+        assert!(spec.window_h - 368.0 >= 120.0, "actual body={}", spec.window_h - 368.0);
     }
 
     #[test]

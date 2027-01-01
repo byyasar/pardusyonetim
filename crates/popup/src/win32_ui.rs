@@ -18,17 +18,17 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, LoadCursorW,
-    MoveWindow, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, BM_SETSTYLE,
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MINMAXINFO, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, SendMessageW,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    BM_SETSTYLE, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MINMAXINFO,
+    MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SW_SHOWNORMAL, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY,
     WM_GETMINMAXINFO, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
-    WS_CHILD, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
-    WS_VSCROLL,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
+    WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::layout::{compute_layout, normalize_crlf, PopupLayoutSpec, ScreenSize};
@@ -47,6 +47,23 @@ const ID_QUICK_BASE: usize = 2000;
 const HEADER_H: i32 = 64;
 const FOOTER_COUNTDOWN_H: i32 = 52;
 const OUTER_PAD: i32 = 20;
+const POPUP_WIN_STYLE: u32 =
+    WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN | WS_VISIBLE;
+const POPUP_WIN_EX_STYLE: u32 = WS_EX_TOPMOST;
+
+unsafe fn client_to_outer_size(client_w: i32, client_h: i32) -> (i32, i32) {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: client_w,
+        bottom: client_h,
+    };
+    if AdjustWindowRectEx(&mut rc, POPUP_WIN_STYLE, 0, POPUP_WIN_EX_STYLE) != 0 {
+        (rc.right - rc.left, rc.bottom - rc.top)
+    } else {
+        (client_w + 16, client_h + 39)
+    }
+}
 
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -143,10 +160,16 @@ pub fn run_windows_popup(input: PopupInput) -> Result<PopupOutput, String> {
             },
         );
 
-        let win_w = layout.window_w.round() as i32;
-        let win_h = layout.window_h.round() as i32;
-        let pos_x = work.left + ((work.right - work.left - win_w) / 2).max(0);
-        let pos_y = work.top + ((work.bottom - work.top - win_h) / 2).max(0);
+        let (outer_w, outer_h) = client_to_outer_size(
+            layout.window_w.round() as i32,
+            layout.window_h.round() as i32,
+        );
+        let max_work_w = (work.right - work.left).max(320);
+        let max_work_h = (work.bottom - work.top).max(240);
+        let win_w = outer_w.min(max_work_w);
+        let win_h = outer_h.min(max_work_h);
+        let pos_x = work.left + ((max_work_w - win_w) / 2).max(0);
+        let pos_y = work.top + ((max_work_h - win_h) / 2).max(0);
 
         let title = if input.important {
             "⚠ ÖNEMLİ DUYURU — ETAP MYS"
@@ -179,10 +202,10 @@ pub fn run_windows_popup(input: PopupInput) -> Result<PopupOutput, String> {
         let data_ptr: *mut WinPopupData = &mut *data;
 
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST,
+            POPUP_WIN_EX_STYLE,
             class_name.as_ptr(),
             title_w.as_ptr(),
-            WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_VISIBLE,
+            POPUP_WIN_STYLE,
             pos_x,
             pos_y,
             win_w,
@@ -368,7 +391,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
                 hinstance,
                 null(),
             );
-            SendMessageW(edit, WM_SETFONT, data.font_body as WPARAM, 1);
+            SendMessageW(edit, WM_SETFONT, data.font_btn as WPARAM, 1);
             data.edit_hwnd = edit;
 
             let send_txt = to_wide("Gönder");
@@ -428,7 +451,8 @@ fn compute_card_rect(cw: i32, ch: i32, reply_type: ReplyType, quick_count: usize
         }
     };
     let card_top = HEADER_H + 14;
-    let card_bottom = (actions_top - 14).max(card_top + 100);
+    let max_card_bottom = (actions_top - 10).max(card_top);
+    let card_bottom = (actions_top - 14).max(card_top + 40).min(max_card_bottom);
     RECT {
         left: OUTER_PAD,
         top: card_top,
@@ -576,8 +600,12 @@ unsafe extern "system" fn wnd_proc(
             if !ptr.is_null() && lparam != 0 {
                 let data = &*ptr;
                 let mmi = &mut *(lparam as *mut MINMAXINFO);
-                mmi.ptMinTrackSize.x = data.layout.min_w.round() as i32;
-                mmi.ptMinTrackSize.y = data.layout.min_h.round() as i32;
+                let (min_outer_w, min_outer_h) = client_to_outer_size(
+                    data.layout.min_w.round() as i32,
+                    data.layout.min_h.round() as i32,
+                );
+                mmi.ptMinTrackSize.x = min_outer_w;
+                mmi.ptMinTrackSize.y = min_outer_h;
             }
             0
         }
@@ -585,7 +613,7 @@ unsafe extern "system" fn wnd_proc(
             if !ptr.is_null() {
                 let data = &*ptr;
                 layout_controls(hwnd, data);
-                InvalidateRect(hwnd, null(), 1);
+                InvalidateRect(hwnd, null(), 0);
             }
             0
         }
