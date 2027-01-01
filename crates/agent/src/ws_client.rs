@@ -312,6 +312,13 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
         // Mevcut sunucuya 2 kez üst üste bağlanılamazsa (ve sonrasında her 3 denemede bir)
         // yerel ağda UDP broadcast ile yeni sunucu IP'sini otomatik ara.
         if attempt >= 1 && (attempt == 1 || attempt % 3 == 0) {
+            tray.update(|s| s.last_note = Some("Sunucu aranıyor...".to_string()));
+            if attempt == 1 || attempt % 6 == 0 {
+                tray.notify_balloon(
+                    "ETAP MYS — Sunucu Aranıyor",
+                    "Sunucuya ulaşılamıyor, yerel ağda yeni sunucu aranıyor...",
+                );
+            }
             if let Some(discovered_url) =
                 crate::discovery::discover_server_ws_url(&config.token, Duration::from_millis(2500))
                     .await
@@ -333,9 +340,13 @@ pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig
                         *guard = discovered_url.clone();
                     }
                     tray.update(|s| {
-                        s.server_url = discovered_url;
+                        s.server_url = discovered_url.clone();
                         s.last_note = Some("Sunucu otomatik bulundu".to_string());
                     });
+                    tray.notify_balloon(
+                        "ETAP MYS — Sunucu Bulundu",
+                        &format!("Yeni sunucu bulundu ve bağlanılıyor: {discovered_url}"),
+                    );
                     attempt = 0;
                     continue;
                 }

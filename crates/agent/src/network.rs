@@ -126,7 +126,10 @@ fn detect_linux_network() -> NetworkInfo {
 
 #[cfg(target_os = "windows")]
 fn detect_windows_network() -> NetworkInfo {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     // PowerShell ile aktif varsayılan ağ geçidine sahip arayüzün MAC ve IPv4 önekini al
     let ps_script = r#"
@@ -141,7 +144,8 @@ fn detect_windows_network() -> NetworkInfo {
     "#;
 
     let Ok(out) = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
         return NetworkInfo::default();

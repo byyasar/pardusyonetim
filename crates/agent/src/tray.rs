@@ -6,8 +6,11 @@
 
 use protocol::UpdateCheckResponse;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
+
+static BALLOON_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Sistem tepsisi menüsünden ajana gönderilen kullanıcı komutları.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +37,9 @@ pub struct TraySnapshot {
     pub available_update: Option<UpdateCheckResponse>,
     pub updating: bool,
     pub last_note: Option<String>,
+    /// Sistem tepsisi ikonu üzerinde gösterilecek balon bildirimi: `(sıra_no, başlık, mesaj)`.
+    #[serde(default)]
+    pub balloon: Option<(u64, String, String)>,
 }
 
 impl TraySnapshot {
@@ -46,6 +52,7 @@ impl TraySnapshot {
             available_update: None,
             updating: false,
             last_note: None,
+            balloon: None,
         }
     }
 
@@ -108,6 +115,16 @@ impl TrayHandle {
             .read()
             .map(|g| g.clone())
             .unwrap_or_else(|_| TraySnapshot::new(String::new(), String::new()))
+    }
+
+    /// Sistem tepsisi ikonunun üzerinde bilgi balonu (balloon notification) gösterir.
+    pub fn notify_balloon(&self, title: &str, message: &str) {
+        let seq = BALLOON_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+        let t = title.to_string();
+        let m = message.to_string();
+        self.update(|s| {
+            s.balloon = Some((seq, t, m));
+        });
     }
 }
 
@@ -208,8 +225,8 @@ mod win32_tray {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-        NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
+        NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -234,6 +251,7 @@ mod win32_tray {
         state: Arc<RwLock<TraySnapshot>>,
         cmd_tx: mpsc::UnboundedSender<TrayCommand>,
         current_icon: HICON,
+        last_balloon_seq: u64,
     }
 
     impl Drop for WinTrayCtx {
@@ -325,6 +343,24 @@ mod win32_tray {
         let copy_len = tip_w.len().min(nid.szTip.len().saturating_sub(1));
         nid.szTip[..copy_len].copy_from_slice(&tip_w[..copy_len]);
         nid.szTip[copy_len] = 0;
+
+        if let Some((seq, ref title, ref body)) = snap.balloon {
+            if seq != ctx.last_balloon_seq {
+                ctx.last_balloon_seq = seq;
+                nid.uFlags |= NIF_INFO;
+                nid.dwInfoFlags = NIIF_INFO;
+
+                let title_w: Vec<u16> = OsStr::new(title).encode_wide().collect();
+                let tlen = title_w.len().min(nid.szInfoTitle.len().saturating_sub(1));
+                nid.szInfoTitle[..tlen].copy_from_slice(&title_w[..tlen]);
+                nid.szInfoTitle[tlen] = 0;
+
+                let body_w: Vec<u16> = OsStr::new(body).encode_wide().collect();
+                let blen = body_w.len().min(nid.szInfo.len().saturating_sub(1));
+                nid.szInfo[..blen].copy_from_slice(&body_w[..blen]);
+                nid.szInfo[blen] = 0;
+            }
+        }
 
         Shell_NotifyIconW(if is_add { NIM_ADD } else { NIM_MODIFY }, &nid);
     }
@@ -498,6 +534,7 @@ mod win32_tray {
                 state: state_for_thread,
                 cmd_tx,
                 current_icon: null_mut(),
+                last_balloon_seq: 0,
             });
             let ctx_ptr: *mut WinTrayCtx = &mut *ctx;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
@@ -688,6 +725,7 @@ pub async fn run_tray_only() {
         TraySnapshot::new("ETAP Tahta".to_string(), my_version.to_string())
     });
     let mut last_seen_note = initial.last_note.clone();
+    let mut last_balloon_seq: u64 = initial.balloon.as_ref().map(|(seq, _, _)| *seq).unwrap_or(0);
     let tray = spawn_tray(initial.board_name.clone(), initial.current_version.clone(), cmd_tx);
     tray.update_local(|s| *s = initial);
 
@@ -751,6 +789,19 @@ pub async fn run_tray_only() {
                                 .await;
                             }
                             _ => {}
+                        }
+                    }
+
+                    if let Some((seq, ref title, ref body)) = snap.balloon {
+                        if seq != last_balloon_seq {
+                            last_balloon_seq = seq;
+                            let t = title.clone();
+                            let b = body.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let _ = std::process::Command::new("notify-send")
+                                    .args(["-a", "ETAP MYS", "-i", "dialog-information", &t, &b])
+                                    .status();
+                            });
                         }
                     }
 

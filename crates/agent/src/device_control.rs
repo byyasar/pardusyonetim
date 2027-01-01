@@ -183,6 +183,8 @@ impl DeviceControlManager {
 
 #[cfg(target_os = "windows")]
 async fn run_cmd(mut cmd: tokio::process::Command, label: &str) -> Result<(), String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let status = cmd
         .status()
         .await
