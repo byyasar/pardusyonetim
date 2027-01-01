@@ -65,6 +65,10 @@ impl ProcessPopupRunner {
             }
             if let Some(ref runtime_dir) = session.xdg_runtime_dir {
                 cmd.env("XDG_RUNTIME_DIR", runtime_dir);
+                let pulse_sock = format!("{runtime_dir}/pulse/native");
+                if std::path::Path::new(&pulse_sock).exists() {
+                    cmd.env("PULSE_SERVER", format!("unix:{pulse_sock}"));
+                }
             }
             if is_running_as_root() {
                 if let (Some(uid), Some(gid)) = (session.uid, session.gid) {
@@ -99,19 +103,46 @@ impl ProcessPopupRunner {
             drop(stdin);
         }
 
-        let mut stdout = child.stdout.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let io_and_wait = async {
+            let read_stdout = async {
+                let mut buf = Vec::new();
+                if let Some(mut out) = stdout {
+                    let _ = out.read_to_end(&mut buf).await;
+                }
+                buf
+            };
+            let read_stderr = async {
+                let mut buf = Vec::new();
+                if let Some(mut err) = stderr {
+                    let _ = err.read_to_end(&mut buf).await;
+                }
+                buf
+            };
+            let (stdout_buf, stderr_buf) = tokio::join!(read_stdout, read_stderr);
+            let status = child.wait().await;
+            (status, stdout_buf, stderr_buf)
+        };
+
         tokio::select! {
             _ = cancel_rx => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 None
             }
-            _ = child.wait() => {
-                let mut buf = Vec::new();
-                if let Some(ref mut out) = stdout {
-                    let _ = out.read_to_end(&mut buf).await;
+            (status, stdout_buf, stderr_buf) = io_and_wait => {
+                let stderr_text = String::from_utf8_lossy(&stderr_buf);
+                if let Ok(exit_status) = status {
+                    if !exit_status.success() {
+                        warn!(
+                            exit = %exit_status,
+                            stderr = %stderr_text.trim(),
+                            "Canlı anons popup hata ile kapandı"
+                        );
+                    }
                 }
-                let output = serde_json::from_slice::<PopupOutput>(&buf).unwrap_or(PopupOutput {
+                let output = serde_json::from_slice::<PopupOutput>(&stdout_buf).unwrap_or(PopupOutput {
                     status: DeliveryStatus::Dismissed,
                     reply_text: None,
                 });
@@ -194,6 +225,10 @@ impl PopupRunner for ProcessPopupRunner {
                 }
                 if let Some(ref runtime_dir) = session.xdg_runtime_dir {
                     cmd.env("XDG_RUNTIME_DIR", runtime_dir);
+                    let pulse_sock = format!("{runtime_dir}/pulse/native");
+                    if std::path::Path::new(&pulse_sock).exists() {
+                        cmd.env("PULSE_SERVER", format!("unix:{pulse_sock}"));
+                    }
                 }
                 if is_running_as_root() {
                     if let (Some(uid), Some(gid)) = (session.uid, session.gid) {

@@ -74,13 +74,9 @@ fn main() {
         }
     };
 
-    // Canlı anons oynatıcı penceresinde sesi zaten ajan çaldığı için ek uyarı zili çalma.
-    let should_play_alert = match input.audio_player.as_ref().map(|p| &p.mode) {
-        Some(protocol::AudioPlayerKind::Live { .. }) => false,
-        Some(protocol::AudioPlayerKind::Clip { chime, .. }) => *chime,
-        None => true,
-    };
-    if should_play_alert {
+    // Ses oynatıcı modunda ayrı bir OutputStream açarak ses cihazını kilitlememek için
+    // uyarı zilini yalnızca metin duyurularında çal.
+    if input.audio_player.is_none() {
         audio::play_alert_sound(input.important);
     }
 

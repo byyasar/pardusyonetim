@@ -992,6 +992,153 @@ async fn test_voice_broadcast_and_stop() {
 }
 
 #[tokio::test]
+async fn test_voice_player_mode_live_and_recording() {
+    let srv = TestServer::start().await;
+    let client = reqwest::Client::new();
+    let cookie = srv.login_and_get_cookie(&client).await;
+
+    let mut agent_req = srv.ws_url("/ws/agent").into_client_request().unwrap();
+    agent_req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", srv.agent_token)).unwrap(),
+    );
+    let (mut agent_ws, _) = tokio_tungstenite::connect_async(agent_req).await.unwrap();
+    let reg = AgentToServer::Register {
+        board_id: "board-vplayer".to_string(),
+        board_name: "10-P".to_string(),
+        hostname: "etap-10p".to_string(),
+        active_user: Some("etapadmin".to_string()),
+        is_locked: false,
+        agent_version: "0.5.14".to_string(),
+        mac_address: None,
+        broadcast_ip: None,
+        subnet_cidr: None,
+    };
+    agent_ws
+        .send(Message::Text(serde_json::to_string(&reg).unwrap().into()))
+        .await
+        .unwrap();
+    let _ = agent_ws.next().await.unwrap().unwrap(); // Registered
+
+    // 1. Canlı anons player modu
+    let mut voice_req = srv.ws_url("/ws/voice").into_client_request().unwrap();
+    voice_req
+        .headers_mut()
+        .insert(COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    let (mut voice_ws, _) = tokio_tungstenite::connect_async(voice_req).await.unwrap();
+    voice_ws
+        .send(Message::Text(
+            json!({
+                "type": "Start",
+                "board_ids": ["board-vplayer"],
+                "sample_rate": 16000,
+                "chime": true,
+                "playback_mode": "player"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let started: Value =
+        serde_json::from_str(voice_ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(started["type"], "Started");
+
+    let agent_start: ServerToAgent =
+        serde_json::from_str(agent_ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    match agent_start {
+        ServerToAgent::VoiceStart {
+            playback_mode,
+            title,
+            ..
+        } => {
+            assert_eq!(playback_mode, protocol::AudioPlaybackMode::Player);
+            assert!(title.is_some());
+        }
+        other => panic!("VoiceStart bekleniyordu, gelen: {other:?}"),
+    }
+
+    // 2. Ses kaydı upload + player modu (aktif canlı anonsu da keser -> önce VoiceStop gelir)
+    let mut wav = Vec::with_capacity(48);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&40u32.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&32000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&4u32.to_le_bytes());
+    wav.extend_from_slice(&[0u8; 4]);
+
+    let rec_resp = client
+        .post(srv.http_url(
+            "/api/voice/recordings?board_ids=board-vplayer&chime=true&playback_mode=player&name=Deneme",
+        ))
+        .header(COOKIE, &cookie)
+        .header("content-type", "audio/wav")
+        .body(wav)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rec_resp.status(), StatusCode::CREATED);
+    let rec_val: Value = rec_resp.json().await.unwrap();
+    let clip_id = rec_val["clip"]["id"].as_str().unwrap().to_string();
+
+    // Önce VoiceStop sonra PlayAudioClip gelmeli
+    let mut got_clip = false;
+    for _ in 0..3 {
+        let msg: ServerToAgent =
+            serde_json::from_str(agent_ws.next().await.unwrap().unwrap().to_text().unwrap())
+                .unwrap();
+        if let ServerToAgent::PlayAudioClip {
+            playback_mode,
+            title,
+            ..
+        } = msg
+        {
+            assert_eq!(playback_mode, protocol::AudioPlaybackMode::Player);
+            assert_eq!(title.as_deref(), Some("Deneme"));
+            got_clip = true;
+            break;
+        }
+    }
+    assert!(got_clip, "Ajana PlayAudioClip(Player) ulaşmalı");
+
+    // 3. Kayıtlı sesi tekrar oynat (player modu)
+    let replay_resp = client
+        .post(srv.http_url(&format!("/api/voice/recordings/{clip_id}/play")))
+        .header(COOKIE, &cookie)
+        .json(&json!({
+            "board_ids": ["board-vplayer"],
+            "chime": false,
+            "playback_mode": "player"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay_resp.status(), StatusCode::OK);
+    let replay_msg: ServerToAgent =
+        serde_json::from_str(agent_ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    match replay_msg {
+        ServerToAgent::PlayAudioClip {
+            playback_mode,
+            chime,
+            ..
+        } => {
+            assert_eq!(playback_mode, protocol::AudioPlaybackMode::Player);
+            assert!(!chime);
+        }
+        other => panic!("PlayAudioClip bekleniyordu, gelen: {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn test_board_network_register_preserves_manual_mac_and_patch_validates() {
     let srv = TestServer::start().await;
     let client = reqwest::Client::new();
