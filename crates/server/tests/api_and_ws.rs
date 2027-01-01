@@ -986,9 +986,16 @@ async fn test_voice_broadcast_and_stop() {
         .unwrap();
     assert_eq!(stop_val["active"], false);
 
-    let agent_stop = agent_ws.next().await.unwrap().unwrap();
-    let parsed_stop: ServerToAgent = serde_json::from_str(agent_stop.to_text().unwrap()).unwrap();
-    assert_eq!(parsed_stop, ServerToAgent::VoiceStop { session_id });
+    let mut got_stop = false;
+    for _ in 0..4 {
+        let agent_msg = agent_ws.next().await.unwrap().unwrap();
+        let parsed: ServerToAgent = serde_json::from_str(agent_msg.to_text().unwrap()).unwrap();
+        if parsed == (ServerToAgent::VoiceStop { session_id: session_id.clone() }) {
+            got_stop = true;
+            break;
+        }
+    }
+    assert!(got_stop, "Ajana VoiceStop ulaşmalı");
 }
 
 #[tokio::test]

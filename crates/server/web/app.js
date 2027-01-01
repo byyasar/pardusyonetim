@@ -1068,8 +1068,7 @@
   }
 
   function getSelectedRecPlaybackMode() {
-    const checked = document.querySelector('input[name="rec_playback_mode"]:checked');
-    return checked && checked.value === "player" ? "player" : "auto_play";
+    return getSelectedVoicePlaybackMode();
   }
 
   function getSelectedOnlineBoardIds() {

@@ -189,6 +189,7 @@ pub async fn upload_and_play_recording(
         %clip_id,
         admin = %admin.0,
         size_bytes,
+        playback_mode = ?query.playback_mode,
         sent = sent_boards.len(),
         "Ses kaydı kaydedildi ve tahtalara gönderildi"
     );
@@ -277,6 +278,7 @@ pub async fn replay_recording(
     info!(
         %clip_id,
         admin = %admin.0,
+        playback_mode = ?req.playback_mode,
         sent = sent_boards.len(),
         "Kayıtlı ses anonsu tekrar çaldırıldı"
     );
