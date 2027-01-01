@@ -12,6 +12,7 @@ pub mod network;
 pub mod popup_runner;
 pub mod screenshot;
 pub mod session;
+pub mod startup;
 pub mod tray;
 pub mod tray_ipc;
 pub mod updater;

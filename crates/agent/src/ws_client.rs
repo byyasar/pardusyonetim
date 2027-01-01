@@ -48,6 +48,8 @@ pub async fn run_agent(config: AgentConfig) {
 
 /// Tahta ajanını özel bir `PopupRunner` ile çalıştırır (entegrasyon testleri için de uygundur).
 pub async fn run_agent_with_runner<R: PopupRunner + 'static>(config: AgentConfig, runner: Arc<R>) {
+    crate::startup::ensure_autostart(&config);
+
     let (tray_cmd_tx, mut tray_cmd_rx) = mpsc::unbounded_channel::<TrayCommand>();
     let tray = spawn_tray(
         config.board_name.clone(),
