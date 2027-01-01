@@ -903,6 +903,8 @@
         board.online ? "" : " offline"
       }`;
       item.setAttribute("role", "listitem");
+      item.setAttribute("tabindex", "0");
+      item.setAttribute("aria-selected", String(isSelected));
       item.title = [
         board.name,
         board.ip ? `IP: ${board.ip}` : "",
@@ -914,6 +916,12 @@
         .join(" · ");
       item.addEventListener("click", () => {
         toggleBoardSelection(board.id, !state.selectedBoardIds.has(board.id));
+      });
+      item.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggleBoardSelection(board.id, !state.selectedBoardIds.has(board.id));
+        }
       });
 
       const dot = document.createElement("span");
@@ -4072,8 +4080,8 @@
         openDeviceControlModal([...state.selectedBoardIds], "cancel_shutdown");
       });
     }
-    function openSelectedBoardVnc(lockInput) {
-      const selectedOnline = state.boards.filter(
+    function openSelectedBoardVnc(viewOnly) {
+      const selectedOnline = sortBoards(state.boards).filter(
         (b) => state.selectedBoardIds.has(b.id) && b.online
       );
       if (selectedOnline.length === 0) {
@@ -4086,7 +4094,7 @@
           "info"
         );
       }
-      openVncTab(selectedOnline[0], lockInput);
+      openVncTab(selectedOnline[0], viewOnly);
     }
     if (dom.powerVncBtn) {
       dom.powerVncBtn.addEventListener("click", () => openSelectedBoardVnc(false));
