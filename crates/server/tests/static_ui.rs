@@ -248,4 +248,11 @@ async fn test_vnc_static_assets_are_embedded_and_served() {
         .unwrap();
     assert!(index_body.contains("device-control-modal"));
     assert!(index_body.contains("bulk-wol-btn"));
+    assert!(index_body.contains("app-sidebar"));
+    assert!(index_body.contains("devices-column"));
+    assert!(index_body.contains("board-search-input"));
+    assert!(index_body.contains("theme-toggle-btn"));
+    assert!(index_body.contains("page-messages"));
+    assert!(index_body.contains("page-power"));
+    assert!(index_body.contains("power-vnc-btn"));
 }
