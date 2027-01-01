@@ -294,6 +294,24 @@ pub async fn replay_recording(
         .into_response()
 }
 
+/// `DELETE /api/voice/recordings/{clip_id}` — Kayıtlı bir ses kaydını listeden ve bellekten siler.
+pub async fn delete_recording(
+    admin: AuthenticatedAdmin,
+    State(state): State<Arc<AppState>>,
+    AxumPath(clip_id): AxumPath<String>,
+) -> Response {
+    if state.delete_audio_clip(&clip_id).await {
+        info!(%clip_id, admin = %admin.0, "Ses kaydı silindi");
+        (StatusCode::OK, Json(json!({ "deleted": true, "clip_id": clip_id }))).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Ses kaydı bulunamadı." })),
+        )
+            .into_response()
+    }
+}
+
 /// `GET /api/agent/clips/{clip_id}` — Tahta ajanının ses kaydını indirmesi için Bearer korumalı uç nokta.
 pub async fn download_audio_clip(
     headers: HeaderMap,

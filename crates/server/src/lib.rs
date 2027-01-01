@@ -18,7 +18,7 @@ pub mod wol;
 pub mod ws;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::Router;
 use state::AppState;
 use std::sync::Arc;
@@ -100,6 +100,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/voice/recordings",
             get(media::list_recordings).post(media::upload_and_play_recording),
+        )
+        .route(
+            "/api/voice/recordings/{clip_id}",
+            delete(media::delete_recording),
         )
         .route(
             "/api/voice/recordings/{clip_id}/play",

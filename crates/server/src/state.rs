@@ -346,6 +346,17 @@ impl AppState {
         self.audio_clips.read().await.iter().cloned().collect()
     }
 
+    /// Kimliğe göre saklanan WAV ses kaydını siler; kayıt bulunup silindiyse `true` döner.
+    pub async fn delete_audio_clip(&self, clip_id: &str) -> bool {
+        let mut clips = self.audio_clips.write().await;
+        if let Some(pos) = clips.iter().position(|c| c.id == clip_id) {
+            clips.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Masaüstü dosya aktarımı kaydını ekler; sınır aşılırsa en eski geçici dosyayı siler.
     pub async fn store_file_transfer(&self, transfer: StoredFileTransfer) {
         let evicted = {

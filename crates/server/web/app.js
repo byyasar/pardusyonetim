@@ -1739,6 +1739,20 @@
     }
   }
 
+  async function deleteSavedRecording(clip) {
+    hideAlert(dom.voiceAlert);
+    try {
+      await apiRequest(`/api/voice/recordings/${encodeURIComponent(clip.id)}`, {
+        method: "DELETE",
+      });
+      state.recordings = state.recordings.filter((c) => c.id !== clip.id);
+      renderRecordingHistory();
+      showToast(`"${clip.name}" kaydı silindi.`, "info");
+    } catch (err) {
+      showAlert(dom.voiceAlert, err.message || "Kayıt silinemedi.");
+    }
+  }
+
   function renderRecordingHistory() {
     dom.recHistoryList.replaceChildren();
     if (!state.recordings || state.recordings.length === 0) {
@@ -1747,13 +1761,30 @@
     }
     dom.recHistoryWrap.classList.remove("hidden");
     for (const clip of state.recordings.slice(0, 8)) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "rec-history-chip";
-      btn.title = "Seçili açık tahtalarda tekrar çal";
-      btn.textContent = `🔊 ${clip.name}`;
-      btn.addEventListener("click", () => replaySavedRecording(clip));
-      dom.recHistoryList.appendChild(btn);
+      const wrap = document.createElement("div");
+      wrap.className = "rec-history-item";
+
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "rec-history-chip";
+      playBtn.title = "Seçili açık tahtalarda tekrar çal";
+      playBtn.textContent = `🔊 ${clip.name}`;
+      playBtn.addEventListener("click", () => replaySavedRecording(clip));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "rec-history-del-btn";
+      delBtn.title = `"${clip.name}" kaydını sil`;
+      delBtn.setAttribute("aria-label", `${clip.name} kaydını sil`);
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteSavedRecording(clip);
+      });
+
+      wrap.appendChild(playBtn);
+      wrap.appendChild(delBtn);
+      dom.recHistoryList.appendChild(wrap);
     }
   }
 

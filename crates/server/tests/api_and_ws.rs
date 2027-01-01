@@ -1143,6 +1143,23 @@ async fn test_voice_player_mode_live_and_recording() {
         }
         other => panic!("PlayAudioClip bekleniyordu, gelen: {other:?}"),
     }
+
+    // 4. Ses kaydını sil -> 200 OK, ikinci kez silince 404 Not Found
+    let del_resp = client
+        .delete(srv.http_url(&format!("/api/voice/recordings/{clip_id}")))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+
+    let del_again = client
+        .delete(srv.http_url(&format!("/api/voice/recordings/{clip_id}")))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_again.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
