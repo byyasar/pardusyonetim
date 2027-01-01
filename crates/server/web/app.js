@@ -84,7 +84,10 @@
     fileTransferResults: new Map(),
     groups: [],
     boardGroupFilter: "__all__",
-    activeMainTab: "manage",
+    boardSearchQuery: "",
+    activePage: "messages",
+    activeMainTab: "messages",
+    theme: "light",
     screensGroupFilter: "__all__",
     screensOnlineOnly: true,
     screensIntervalSecs: 10,
@@ -124,12 +127,30 @@
     currentUser: document.getElementById("current-user"),
     logoutBtn: document.getElementById("logout-btn"),
 
-    navTabManage: document.getElementById("nav-tab-manage"),
-    navTabScreens: document.getElementById("nav-tab-screens"),
-    navTabSignage: document.getElementById("nav-tab-signage"),
-    manageView: document.getElementById("manage-view"),
     screensView: document.getElementById("screens-view"),
     signageView: document.getElementById("signage-view"),
+
+    pageTitle: document.getElementById("page-title"),
+    pageSubtitle: document.getElementById("page-subtitle"),
+    appStatusText: document.getElementById("app-status-text"),
+    themeToggleBtn: document.getElementById("theme-toggle-btn"),
+    themeToggleIcon: document.getElementById("theme-toggle-icon"),
+    themeToggleLabel: document.getElementById("theme-toggle-label"),
+    boardSearchInput: document.getElementById("board-search-input"),
+    selectOfflineBtn: document.getElementById("select-offline-btn"),
+    boardsOnlineCount: document.getElementById("boards-online-count"),
+    boardsOfflineCount: document.getElementById("boards-offline-count"),
+    boardsTotalCount: document.getElementById("boards-total-count"),
+    pageMessages: document.getElementById("page-messages"),
+    pageVoice: document.getElementById("page-voice"),
+    pageScreens: document.getElementById("page-screens"),
+    pageSignage: document.getElementById("page-signage"),
+    pageTools: document.getElementById("page-tools"),
+    pagePower: document.getElementById("page-power"),
+    powerLogoutBtn: document.getElementById("power-logout-btn"),
+    powerCancelShutdownBtn: document.getElementById("power-cancel-shutdown-btn"),
+    powerVncBtn: document.getElementById("power-vnc-btn"),
+    powerVncLockBtn: document.getElementById("power-vnc-lock-btn"),
 
     manualBreakMins: document.getElementById("manual-break-mins"),
     manualBreakTarget: document.getElementById("manual-break-target"),
@@ -232,9 +253,6 @@
     lightboxImage: document.getElementById("lightbox-image"),
     lightboxEmpty: document.getElementById("lightbox-empty"),
 
-    tabBtnText: document.getElementById("tab-btn-text"),
-    tabBtnVoice: document.getElementById("tab-btn-voice"),
-    tabBtnFile: document.getElementById("tab-btn-file"),
     textComposePane: document.getElementById("text-compose-pane"),
     voiceComposePane: document.getElementById("voice-compose-pane"),
     fileComposePane: document.getElementById("file-compose-pane"),
@@ -360,7 +378,46 @@
     });
   }
 
+  function setStatusText(text) {
+    if (dom.appStatusText) {
+      dom.appStatusText.textContent = text || "Hazır";
+    }
+  }
+
+  function applyTheme(theme) {
+    const next = theme === "dark" ? "dark" : "light";
+    state.theme = next;
+    if (next === "dark") {
+      document.documentElement.setAttribute("data-theme", "dark");
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+    if (dom.themeToggleIcon) {
+      dom.themeToggleIcon.textContent = next === "dark" ? "☀️" : "🌙";
+    }
+    if (dom.themeToggleLabel) {
+      dom.themeToggleLabel.textContent =
+        next === "dark" ? "Açık temaya geç" : "Koyu temaya geç";
+    }
+    try {
+      window.localStorage.setItem("etap_mys_theme", next);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function initTheme() {
+    let saved = "light";
+    try {
+      saved = window.localStorage.getItem("etap_mys_theme") || "light";
+    } catch {
+      saved = "light";
+    }
+    applyTheme(saved);
+  }
+
   function showToast(message, type = "info") {
+    setStatusText(message);
     const toast = document.createElement("div");
     toast.className = `toast toast-${type}`;
     toast.textContent = message;
@@ -422,7 +479,9 @@
   /* ==================== GİRİŞ / ÇIKIŞ ==================== */
 
   async function init() {
+    initTheme();
     bindEvents();
+    switchPage("messages");
     try {
       const me = await apiRequest("/api/me");
       await enterApp(me);
@@ -767,26 +826,56 @@
     });
   }
 
-  function getFilteredBoards(filterValue) {
+  function getFilteredBoards(filterValue, searchQuery = state.boardSearchQuery) {
     const sorted = sortBoards(state.boards);
-    if (!filterValue || filterValue === "__all__") {
-      return sorted;
-    }
+    let filtered = sorted;
     if (filterValue === "__ungrouped__") {
-      return sorted.filter((b) => !b.group_id);
+      filtered = sorted.filter((b) => !b.group_id);
+    } else if (filterValue && filterValue !== "__all__") {
+      filtered = sorted.filter((b) => b.group_id === filterValue);
     }
-    return sorted.filter((b) => b.group_id === filterValue);
+    const q = String(searchQuery || "").trim().toLocaleLowerCase("tr");
+    if (!q) {
+      return filtered;
+    }
+    return filtered.filter((b) => {
+      const hay = [
+        b.name,
+        b.hostname,
+        b.ip,
+        b.active_user,
+        b.group_name,
+        b.mac_address,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLocaleLowerCase("tr");
+      return hay.includes(q);
+    });
   }
 
   function renderBoards() {
-    const visible = getFilteredBoards(state.boardGroupFilter);
+    const visible = getFilteredBoards(state.boardGroupFilter, state.boardSearchQuery);
     const totalOnline = state.boards.filter((b) => b.online).length;
+    const totalOffline = state.boards.length - totalOnline;
 
-    dom.boardsSummary.textContent = `${totalOnline} / ${state.boards.length} çevrimiçi`;
-    dom.selectedCountBadge.textContent = `${state.selectedBoardIds.size} seçili`;
-    dom.bulkGroupBar.classList.toggle("hidden", state.selectedBoardIds.size === 0);
-    if (dom.bulkControlBar) {
-      dom.bulkControlBar.classList.toggle("hidden", state.selectedBoardIds.size === 0);
+    if (dom.boardsSummary) {
+      dom.boardsSummary.textContent = `${totalOnline} / ${state.boards.length} çevrimiçi`;
+    }
+    if (dom.boardsOnlineCount) {
+      dom.boardsOnlineCount.textContent = String(totalOnline);
+    }
+    if (dom.boardsOfflineCount) {
+      dom.boardsOfflineCount.textContent = String(totalOffline);
+    }
+    if (dom.boardsTotalCount) {
+      dom.boardsTotalCount.textContent = String(state.boards.length);
+    }
+    if (dom.selectedCountBadge) {
+      dom.selectedCountBadge.textContent = `${state.selectedBoardIds.size} cihaz seçili`;
+    }
+    if (dom.bulkGroupBar) {
+      dom.bulkGroupBar.classList.toggle("hidden", state.selectedBoardIds.size === 0);
     }
 
     dom.boardsList.replaceChildren();
@@ -797,7 +886,9 @@
       empty.textContent =
         state.boards.length === 0
           ? "Henüz kayıtlı akıllı tahta yok."
-          : "Bu grupta kayıtlı tahta bulunmuyor.";
+          : state.boardSearchQuery.trim()
+            ? "Aramayla eşleşen tahta bulunamadı."
+            : "Bu grupta kayıtlı tahta bulunmuyor.";
       dom.boardsList.appendChild(empty);
       return;
     }
@@ -812,91 +903,72 @@
         board.online ? "" : " offline"
       }`;
       item.setAttribute("role", "listitem");
-
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.className = "board-checkbox";
-      checkbox.checked = isSelected;
-      checkbox.setAttribute("aria-label", `${board.name} tahtasını seç`);
-      checkbox.addEventListener("change", () => {
-        toggleBoardSelection(board.id, checkbox.checked);
-      });
-
-      const main = document.createElement("div");
-      main.className = "board-main";
-      main.title = `${board.hostname || ""} (${board.ip || ""})`.trim();
-      main.addEventListener("click", () => {
+      item.title = [
+        board.name,
+        board.ip ? `IP: ${board.ip}` : "",
+        board.group_name ? `Grup: ${board.group_name}` : "",
+        board.active_user ? `Kullanıcı: ${board.active_user}` : "",
+        board.agent_version ? `Sürüm: v${board.agent_version}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      item.addEventListener("click", () => {
         toggleBoardSelection(board.id, !state.selectedBoardIds.has(board.id));
       });
 
-      const titleRow = document.createElement("div");
-      titleRow.className = "board-title-row";
-
       const dot = document.createElement("span");
-      dot.className = `status-dot ${board.online ? "dot-online" : "dot-offline"}`;
-      dot.title = board.online ? "Çevrimiçi" : "Çevrimdışı";
+      dot.className = `status-dot board-row-dot ${board.online ? "dot-online" : "dot-offline"}`;
+      dot.title = board.online ? "Açık" : "Kapalı";
+
+      const info = document.createElement("div");
+      info.className = "board-row-info";
+
+      const topRow = document.createElement("div");
+      topRow.className = "board-row-top";
 
       const nameEl = document.createElement("span");
-      nameEl.className = "board-name";
+      nameEl.className = "board-row-name";
       nameEl.textContent = board.name;
+      topRow.appendChild(nameEl);
 
-      titleRow.appendChild(dot);
-      titleRow.appendChild(nameEl);
+      const metaEl = document.createElement("div");
+      metaEl.className = "board-row-meta";
+      const metaParts = [];
+      if (board.ip) metaParts.push(board.ip);
+      if (board.group_name) metaParts.push(board.group_name);
+      else if (board.agent_version) metaParts.push(`v${board.agent_version}`);
+      metaEl.textContent = metaParts.join(" · ") || (board.hostname || "—");
 
-      const badges = document.createElement("div");
-      badges.className = "board-badges";
+      info.appendChild(topRow);
+      info.appendChild(metaEl);
 
-      const stateBadge = document.createElement("span");
-      stateBadge.className = `badge ${board.online ? "badge-online" : "badge-offline"}`;
-      stateBadge.textContent = board.online ? "Açık" : "Kapalı";
-      badges.appendChild(stateBadge);
+      const right = document.createElement("div");
+      right.className = "board-row-right";
 
-      if (board.agent_version) {
-        const verBadge = document.createElement("span");
-        verBadge.className = "badge badge-version";
-        verBadge.title = "Ajan sürümü";
-        verBadge.textContent = `v${board.agent_version}`;
-        badges.appendChild(verBadge);
+      const statusPill = document.createElement("span");
+      if (!board.online) {
+        statusPill.className = "board-status-pill pill-closed";
+        statusPill.textContent = "kapalı";
+      } else if (board.is_locked) {
+        statusPill.className = "board-status-pill pill-locked";
+        statusPill.textContent = "kilitli";
+      } else if (board.active_user) {
+        statusPill.className = "board-status-pill pill-user";
+        statusPill.textContent = board.active_user;
+      } else {
+        statusPill.className = "board-status-pill pill-open";
+        statusPill.textContent = "açık";
       }
-
-      if (board.group_name) {
-        const grpBadge = document.createElement("span");
-        grpBadge.className = "badge badge-group";
-        const grpDot = document.createElement("span");
-        grpDot.className = "group-dot";
-        grpDot.style.backgroundColor = board.group_color || "#2563eb";
-        const grpTxt = document.createElement("span");
-        grpTxt.textContent = board.group_name;
-        grpBadge.appendChild(grpDot);
-        grpBadge.appendChild(grpTxt);
-        badges.appendChild(grpBadge);
-      }
-
-      if (board.active_user) {
-        const userBadge = document.createElement("span");
-        userBadge.className = "badge badge-user";
-        userBadge.textContent = board.active_user;
-        badges.appendChild(userBadge);
-      }
-
-      if (board.is_locked) {
-        const lockBadge = document.createElement("span");
-        lockBadge.className = "badge badge-locked";
-        lockBadge.textContent = "Kilitli";
-        badges.appendChild(lockBadge);
-      }
-
-      main.appendChild(titleRow);
-      main.appendChild(badges);
+      right.appendChild(statusPill);
 
       const actions = document.createElement("div");
-      actions.className = "board-actions";
+      actions.className = "board-row-actions";
 
       if (board.online) {
         const vncBtn = document.createElement("button");
         vncBtn.type = "button";
         vncBtn.className = "btn-icon btn-icon-vnc";
-        vncBtn.title = "Yeni sekmede VNC ile uzaktan bağlan";
+        vncBtn.title = "VNC ile bağlan";
         vncBtn.setAttribute("aria-label", `${board.name} VNC bağlantısı`);
         vncBtn.textContent = "🖥️";
         vncBtn.addEventListener("click", (e) => {
@@ -904,25 +976,13 @@
           openVncTab(board, false);
         });
         actions.appendChild(vncBtn);
-
-        const powerBtn = document.createElement("button");
-        powerBtn.type = "button";
-        powerBtn.className = "btn-icon";
-        powerBtn.title = "Cihaz kontrolü (Kapat / Yeniden Başlat / Kilitle)";
-        powerBtn.setAttribute("aria-label", `${board.name} cihaz kontrolü`);
-        powerBtn.textContent = "⏻";
-        powerBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          openDeviceControlModal([board.id], "shutdown");
-        });
-        actions.appendChild(powerBtn);
       } else {
         const wolBtn = document.createElement("button");
         wolBtn.type = "button";
         wolBtn.className = "btn-icon btn-icon-wol";
         wolBtn.title = board.mac_address
           ? `Wake-on-LAN ile uyandır (${board.mac_address})`
-          : "Wake-on-LAN (MAC adresi tanımlı değil — düzenleyerek ekleyebilirsiniz)";
+          : "Wake-on-LAN (MAC adresi tanımlı değil)";
         wolBtn.setAttribute("aria-label", `${board.name} uyandır`);
         wolBtn.textContent = "⚡";
         wolBtn.addEventListener("click", (e) => {
@@ -935,7 +995,7 @@
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "btn-icon";
-      editBtn.title = "Tahta adı, grup ve MAC/ağ bilgilerini düzenle";
+      editBtn.title = "Sınıf adı, grup ve MAC bilgilerini düzenle";
       editBtn.setAttribute("aria-label", `${board.name} adını düzenle`);
       editBtn.textContent = "✎";
       editBtn.addEventListener("click", (e) => {
@@ -956,10 +1016,11 @@
 
       actions.appendChild(editBtn);
       actions.appendChild(delBtn);
+      right.appendChild(actions);
 
-      item.appendChild(checkbox);
-      item.appendChild(main);
-      item.appendChild(actions);
+      item.appendChild(dot);
+      item.appendChild(info);
+      item.appendChild(right);
 
       fragment.appendChild(item);
     }
@@ -984,26 +1045,12 @@
   const VOICE_TARGET_SAMPLE_RATE = 16000;
 
   function switchComposeTab(tab) {
-    const isText = tab === "text";
-    const isVoice = tab === "voice";
-    const isFile = tab === "file";
-
-    dom.tabBtnText.classList.toggle("active", isText);
-    dom.tabBtnText.setAttribute("aria-selected", String(isText));
-    dom.tabBtnVoice.classList.toggle("active", isVoice);
-    dom.tabBtnVoice.setAttribute("aria-selected", String(isVoice));
-    dom.tabBtnFile.classList.toggle("active", isFile);
-    dom.tabBtnFile.setAttribute("aria-selected", String(isFile));
-
-    dom.textComposePane.classList.toggle("hidden", !isText);
-    dom.voiceComposePane.classList.toggle("hidden", !isVoice);
-    dom.fileComposePane.classList.toggle("hidden", !isFile);
-
-    if (isVoice) {
-      refreshMicrophoneList(false);
-      renderVoiceUi();
-    } else if (isFile) {
-      renderFileSendUi();
+    if (tab === "voice") {
+      switchPage("voice");
+    } else if (tab === "file") {
+      switchPage("tools");
+    } else {
+      switchPage("messages");
     }
   }
 
@@ -2771,35 +2818,89 @@
 
   /* ==================== EKRAN ÖNİZLEME SEKMESİ ==================== */
 
-  function switchMainTab(tab) {
-    const next = tab === "screens" ? "screens" : tab === "signage" ? "signage" : "manage";
-    state.activeMainTab = next;
+  const PAGE_META = {
+    messages: {
+      title: "Mesajlar",
+      subtitle: "Tahtaların ekranında açılır pencereyle mesaj gönderin; öğretmenlerin cevaplarını görün.",
+    },
+    voice: {
+      title: "Sesli Anons",
+      subtitle: "Seçili çevrimiçi tahtaların hoparlörlerinden canlı anons yapın veya ses kaydı gönderin.",
+    },
+    screens: {
+      title: "Sınıf Görünümü",
+      subtitle: "Açık tahtaların ekranlarını tek bakışta görün. Kartlara tıklayarak büyütün veya VNC ile bağlanın.",
+    },
+    signage: {
+      title: "Duyuru Panosu",
+      subtitle: "Okul duyurularını kilit ekranında yayınlayın; teneffüslerde tam ekran slayt, video ve kayan yazı gösterin.",
+    },
+    tools: {
+      title: "Araçlar",
+      subtitle: "Seçili tahtaların masaüstüne dosya gönderin ve aktarım durumunu takip edin.",
+    },
+    power: {
+      title: "Güç ve Uzaktan Erişim",
+      subtitle: "Kapatma, yeniden başlatma, oturum kilitleme, Wake-on-LAN ve VNC uzaktan erişim işlemleri.",
+    },
+  };
 
-    dom.navTabManage.classList.toggle("active", next === "manage");
-    dom.navTabManage.setAttribute("aria-selected", String(next === "manage"));
-    dom.navTabScreens.classList.toggle("active", next === "screens");
-    dom.navTabScreens.setAttribute("aria-selected", String(next === "screens"));
-    if (dom.navTabSignage) {
-      dom.navTabSignage.classList.toggle("active", next === "signage");
-      dom.navTabSignage.setAttribute("aria-selected", String(next === "signage"));
+  function switchPage(page) {
+    const valid = Object.prototype.hasOwnProperty.call(PAGE_META, page)
+      ? page
+      : "messages";
+    state.activePage = valid;
+    state.activeMainTab = valid;
+
+    for (const btn of document.querySelectorAll("[data-page]")) {
+      const active = btn.getAttribute("data-page") === valid;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
     }
 
-    dom.manageView.classList.toggle("hidden", next !== "manage");
-    dom.screensView.classList.toggle("hidden", next !== "screens");
-    if (dom.signageView) {
-      dom.signageView.classList.toggle("hidden", next !== "signage");
+    const sections = {
+      messages: dom.pageMessages,
+      voice: dom.pageVoice,
+      screens: dom.pageScreens,
+      signage: dom.pageSignage,
+      tools: dom.pageTools,
+      power: dom.pagePower,
+    };
+    for (const [key, el] of Object.entries(sections)) {
+      if (el) {
+        el.classList.toggle("hidden", key !== valid);
+      }
     }
 
-    if (next === "screens") {
+    const meta = PAGE_META[valid];
+    if (dom.pageTitle) dom.pageTitle.textContent = meta.title;
+    if (dom.pageSubtitle) dom.pageSubtitle.textContent = meta.subtitle;
+
+    if (valid === "screens") {
       renderScreensGrid();
       updateScreensToggleUi();
     } else {
       stopScreensPreview();
     }
 
-    if (next === "signage") {
+    if (valid === "signage") {
       syncSignageTargetSelects();
       loadSignageOverview();
+    } else if (valid === "voice") {
+      refreshMicrophoneList(false);
+      renderVoiceUi();
+    } else if (valid === "tools") {
+      renderFileSendUi();
+    }
+  }
+
+  function switchMainTab(tab) {
+    if (tab === "screens") {
+      switchPage("screens");
+    } else if (tab === "signage") {
+      switchPage("signage");
+    } else {
+      switchPage("messages");
     }
   }
 
@@ -3801,7 +3902,7 @@
 
     dom.selectAllBtn.addEventListener("click", () => {
       state.selectedBoardIds = new Set(
-        getFilteredBoards(state.boardGroupFilter).map((b) => b.id)
+        getFilteredBoards(state.boardGroupFilter, state.boardSearchQuery).map((b) => b.id)
       );
       renderBoards();
       updateComposeState();
@@ -3811,7 +3912,7 @@
 
     dom.selectOnlineBtn.addEventListener("click", () => {
       state.selectedBoardIds = new Set(
-        getFilteredBoards(state.boardGroupFilter)
+        getFilteredBoards(state.boardGroupFilter, state.boardSearchQuery)
           .filter((b) => b.online)
           .map((b) => b.id)
       );
@@ -3821,6 +3922,20 @@
       renderFileSendUi();
     });
 
+    if (dom.selectOfflineBtn) {
+      dom.selectOfflineBtn.addEventListener("click", () => {
+        state.selectedBoardIds = new Set(
+          getFilteredBoards(state.boardGroupFilter, state.boardSearchQuery)
+            .filter((b) => !b.online)
+            .map((b) => b.id)
+        );
+        renderBoards();
+        updateComposeState();
+        renderVoiceUi();
+        renderFileSendUi();
+      });
+    }
+
     dom.selectClearBtn.addEventListener("click", () => {
       state.selectedBoardIds.clear();
       renderBoards();
@@ -3829,7 +3944,27 @@
       renderFileSendUi();
     });
 
-    // Ana üst sekmeler (Duyuru & Yönetim | Ekran Önizleme)
+    if (dom.boardSearchInput) {
+      dom.boardSearchInput.addEventListener("input", () => {
+        state.boardSearchQuery = dom.boardSearchInput.value;
+        renderBoards();
+      });
+    }
+
+    if (dom.themeToggleBtn) {
+      dom.themeToggleBtn.addEventListener("click", () => {
+        applyTheme(state.theme === "dark" ? "light" : "dark");
+      });
+    }
+
+    // Sol kenar menüsü sayfa geçişleri
+    for (const pageBtn of document.querySelectorAll("[data-page]")) {
+      pageBtn.addEventListener("click", () => {
+        switchPage(pageBtn.getAttribute("data-page"));
+      });
+    }
+
+    // Eski üst sekme uyumluluğu
     for (const navBtn of document.querySelectorAll("[data-main-tab]")) {
       navBtn.addEventListener("click", () => {
         switchMainTab(navBtn.getAttribute("data-main-tab"));
@@ -3926,6 +4061,38 @@
       dom.bulkShutdownBtn.addEventListener("click", () => {
         openDeviceControlModal([...state.selectedBoardIds], "shutdown");
       });
+    }
+    if (dom.powerLogoutBtn) {
+      dom.powerLogoutBtn.addEventListener("click", () => {
+        openDeviceControlModal([...state.selectedBoardIds], "logout");
+      });
+    }
+    if (dom.powerCancelShutdownBtn) {
+      dom.powerCancelShutdownBtn.addEventListener("click", () => {
+        openDeviceControlModal([...state.selectedBoardIds], "cancel_shutdown");
+      });
+    }
+    function openSelectedBoardVnc(lockInput) {
+      const selectedOnline = state.boards.filter(
+        (b) => state.selectedBoardIds.has(b.id) && b.online
+      );
+      if (selectedOnline.length === 0) {
+        showToast("VNC için önce orta listeden çevrimiçi bir tahta seçin.", "error");
+        return;
+      }
+      if (selectedOnline.length > 1) {
+        showToast(
+          `İlk seçili çevrimiçi tahtaya bağlanılıyor: ${selectedOnline[0].name}`,
+          "info"
+        );
+      }
+      openVncTab(selectedOnline[0], lockInput);
+    }
+    if (dom.powerVncBtn) {
+      dom.powerVncBtn.addEventListener("click", () => openSelectedBoardVnc(false));
+    }
+    if (dom.powerVncLockBtn) {
+      dom.powerVncLockBtn.addEventListener("click", () => openSelectedBoardVnc(true));
     }
     if (dom.dcActionSelect) {
       dom.dcActionSelect.addEventListener("change", updateDeviceControlModalVisibility);
