@@ -1,7 +1,8 @@
 //! Windows için GPU/OpenGL/DX12 gerektirmeyen saf Win32 Native bildirim penceresi.
 //!
 //! Herhangi bir Windows 7/10/11, RDP veya sanal makinede sıfır GPU bağımlılığı ile
-//! ekran ortasında, her zaman üstte (`HWND_TOPMOST`) açılır.
+//! ekran çalışma alanına göre ölçeklenerek ortalanır, her zaman üstte (`HWND_TOPMOST`)
+//! açılır ve uzun duyurularda kesilmeden dikey kaydırma sunar.
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -12,21 +13,25 @@ use protocol::{DeliveryStatus, PopupInput, PopupOutput, ReplyType, MAX_ANNOUNCEM
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    InvalidateRect, SetBkMode, SetTextColor, DT_CALCRECT, DT_LEFT, DT_WORDBREAK, HBRUSH, HDC,
-    HFONT, PAINTSTRUCT, TRANSPARENT,
+    FrameRect, InvalidateRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, DT_LEFT,
+    DT_WORDBREAK, HBRUSH, HDC, HFONT, PAINTSTRUCT, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, LoadCursorW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, ES_AUTOHSCROLL, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOWNORMAL, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_PAINT, WM_SETFONT,
-    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    MoveWindow, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, BM_SETSTYLE,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MINMAXINFO, MSG,
+    SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_SHOWNORMAL, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_GETMINMAXINFO, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
+use crate::layout::{compute_layout, normalize_crlf, PopupLayoutSpec, ScreenSize};
 use crate::state::PopupState;
 
 const TIMER_ID: usize = 1;
@@ -36,7 +41,12 @@ const ID_NO: usize = 1003;
 const ID_SEND: usize = 1004;
 const ID_CLOSE: usize = 1005;
 const ID_EDIT: usize = 1006;
+const ID_BODY_EDIT: usize = 1007;
 const ID_QUICK_BASE: usize = 2000;
+
+const HEADER_H: i32 = 64;
+const FOOTER_COUNTDOWN_H: i32 = 52;
+const OUTER_PAD: i32 = 20;
 
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -48,9 +58,18 @@ fn to_wide(s: &str) -> Vec<u16> {
 
 struct WinPopupData {
     state: PopupState,
+    layout: PopupLayoutSpec,
     started_at: Instant,
     output: Option<PopupOutput>,
+    close_btn_hwnd: HWND,
+    body_edit_hwnd: HWND,
+    ack_btn_hwnd: HWND,
+    yes_btn_hwnd: HWND,
+    no_btn_hwnd: HWND,
     edit_hwnd: HWND,
+    send_btn_hwnd: HWND,
+    quick_btn_hwnds: Vec<HWND>,
+    bg_white_brush: HBRUSH,
     font_title: HFONT,
     font_body: HFONT,
     font_btn: HFONT,
@@ -61,12 +80,36 @@ struct WinPopupData {
 impl Drop for WinPopupData {
     fn drop(&mut self) {
         unsafe {
-            for f in [self.font_title, self.font_body, self.font_btn, self.font_small] {
+            for f in [
+                self.font_title,
+                self.font_body,
+                self.font_btn,
+                self.font_small,
+            ] {
                 if !f.is_null() {
                     DeleteObject(f as _);
                 }
             }
+            if !self.bg_white_brush.is_null() {
+                DeleteObject(self.bg_white_brush as _);
+            }
         }
+    }
+}
+
+unsafe fn query_work_area() -> RECT {
+    let mut work: RECT = std::mem::zeroed();
+    if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as _, 0) != 0
+        && work.right > work.left
+        && work.bottom > work.top
+    {
+        return work;
+    }
+    RECT {
+        left: 0,
+        top: 0,
+        right: GetSystemMetrics(SM_CXSCREEN).max(800),
+        bottom: GetSystemMetrics(SM_CYSCREEN).max(600),
     }
 }
 
@@ -89,38 +132,24 @@ pub fn run_windows_popup(input: PopupInput) -> Result<PopupOutput, String> {
         };
         RegisterClassW(&wc);
 
-        let win_w: i32 = match input.reply_type {
-            ReplyType::FreeText => 680,
-            ReplyType::AckOnly | ReplyType::YesNo => 620,
-        };
-        let win_h: i32 = match input.reply_type {
-            ReplyType::FreeText => {
-                if input.quick_replies.is_empty() {
-                    400
-                } else if input.quick_replies.len() <= 3 {
-                    460
-                } else {
-                    520
-                }
-            }
-            ReplyType::AckOnly | ReplyType::YesNo => 360,
-        };
+        let work = query_work_area();
+        let work_w = (work.right - work.left) as f32;
+        let work_h = (work.bottom - work.top) as f32;
+        let layout = compute_layout(
+            &input,
+            ScreenSize {
+                width: work_w,
+                height: work_h,
+            },
+        );
 
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
-        let pos_x = if screen_w > win_w {
-            (screen_w - win_w) / 2
-        } else {
-            CW_USEDEFAULT
-        };
-        let pos_y = if screen_h > win_h {
-            (screen_h - win_h) / 2
-        } else {
-            CW_USEDEFAULT
-        };
+        let win_w = layout.window_w.round() as i32;
+        let win_h = layout.window_h.round() as i32;
+        let pos_x = work.left + ((work.right - work.left - win_w) / 2).max(0);
+        let pos_y = work.top + ((work.bottom - work.top - win_h) / 2).max(0);
 
         let title = if input.important {
-            "ÖNEMLİ DUYURU — ETAP MYS"
+            "⚠ ÖNEMLİ DUYURU — ETAP MYS"
         } else {
             "ETAP MYS — Okul Duyurusu"
         };
@@ -129,13 +158,22 @@ pub fn run_windows_popup(input: PopupInput) -> Result<PopupOutput, String> {
         let quick_replies = input.quick_replies.clone();
         let mut data = Box::new(WinPopupData {
             state: PopupState::new(input),
+            layout,
             started_at: Instant::now(),
             output: None,
+            close_btn_hwnd: null_mut(),
+            body_edit_hwnd: null_mut(),
+            ack_btn_hwnd: null_mut(),
+            yes_btn_hwnd: null_mut(),
+            no_btn_hwnd: null_mut(),
             edit_hwnd: null_mut(),
-            font_title: make_font(22, 700),
-            font_body: make_font(24, 400),
-            font_btn: make_font(19, 700),
-            font_small: make_font(16, 400),
+            send_btn_hwnd: null_mut(),
+            quick_btn_hwnds: Vec::new(),
+            bg_white_brush: CreateSolidBrush(rgb(255, 255, 255)),
+            font_title: make_font(layout.header_font_size.round() as i32, 700),
+            font_body: make_font((layout.body_font_size * 1.15).round() as i32, 400),
+            font_btn: make_font(layout.button_font_size.round() as i32, 700),
+            font_small: make_font(layout.meta_font_size.round() as i32, 400),
             quick_replies,
         });
         let data_ptr: *mut WinPopupData = &mut *data;
@@ -144,7 +182,7 @@ pub fn run_windows_popup(input: PopupInput) -> Result<PopupOutput, String> {
             WS_EX_TOPMOST,
             class_name.as_ptr(),
             title_w.as_ptr(),
-            WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_VISIBLE,
             pos_x,
             pos_y,
             win_w,
@@ -161,20 +199,19 @@ pub fn run_windows_popup(input: PopupInput) -> Result<PopupOutput, String> {
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, data_ptr as isize);
         create_controls(hwnd, hinstance, &mut data);
+        layout_controls(hwnd, &data);
         SetTimer(hwnd, TIMER_ID, 100, None);
         ShowWindow(hwnd, SW_SHOWNORMAL);
 
         // Pencereyi her zaman üstte öne getir
-        windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+        SetWindowPos(
             hwnd,
             HWND_TOPMOST,
             0,
             0,
             0,
             0,
-            windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
-                | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
-                | windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
 
         let mut msg: MSG = std::mem::zeroed();
@@ -211,24 +248,19 @@ unsafe fn make_font(height: i32, weight: i32) -> HFONT {
 }
 
 unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &mut WinPopupData) {
-    let mut rc: RECT = std::mem::zeroed();
-    GetClientRect(hwnd, &mut rc);
-    let cw = rc.right - rc.left;
-    let ch = rc.bottom - rc.top;
-
     let btn_class = to_wide("BUTTON");
     let edit_class = to_wide("EDIT");
 
     // Sağ üst kapatma düğmesi
-    let close_txt = to_wide("Kapat (X)");
+    let close_txt = to_wide("Kapat (✕)");
     let close_btn = CreateWindowExW(
         0,
         btn_class.as_ptr(),
         close_txt.as_ptr(),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-        cw - 112,
-        14,
-        94,
+        0,
+        0,
+        96,
         36,
         hwnd,
         ID_CLOSE as _,
@@ -236,9 +268,32 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
         null(),
     );
     SendMessageW(close_btn, WM_SETFONT, data.font_small as WPARAM, 1);
+    data.close_btn_hwnd = close_btn;
 
-    // Alt geri sayım çubuğu için alt 52px ayrılır
-    let footer_top = ch - 54;
+    // Salt-okunur çok satırlı kaydırılabilir duyuru metni alanı
+    let body_crlf = normalize_crlf(&data.state.input().body);
+    let body_w = to_wide(&body_crlf);
+    let body_edit = CreateWindowExW(
+        0,
+        edit_class.as_ptr(),
+        body_w.as_ptr(),
+        WS_CHILD
+            | WS_VISIBLE
+            | WS_VSCROLL
+            | ES_MULTILINE as u32
+            | ES_READONLY as u32
+            | ES_AUTOVSCROLL as u32,
+        0,
+        0,
+        100,
+        100,
+        hwnd,
+        ID_BODY_EDIT as _,
+        hinstance,
+        null(),
+    );
+    SendMessageW(body_edit, WM_SETFONT, data.font_body as WPARAM, 1);
+    data.body_edit_hwnd = body_edit;
 
     match data.state.input().reply_type {
         ReplyType::AckOnly => {
@@ -248,9 +303,9 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
                 btn_class.as_ptr(),
                 txt.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-                20,
-                footer_top - 64,
-                cw - 40,
+                0,
+                0,
+                100,
                 50,
                 hwnd,
                 ID_ACK as _,
@@ -259,19 +314,18 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
             );
             SendMessageW(btn, WM_SETFONT, data.font_btn as WPARAM, 1);
             SendMessageW(btn, BM_SETSTYLE, BS_DEFPUSHBUTTON as WPARAM, 1);
+            data.ack_btn_hwnd = btn;
         }
         ReplyType::YesNo => {
-            let gap = 14;
-            let half = (cw - 40 - gap) / 2;
             let yes_txt = to_wide("Evet");
             let yes_btn = CreateWindowExW(
                 0,
                 btn_class.as_ptr(),
                 yes_txt.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-                20,
-                footer_top - 64,
-                half,
+                0,
+                0,
+                100,
                 50,
                 hwnd,
                 ID_YES as _,
@@ -279,6 +333,7 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
                 null(),
             );
             SendMessageW(yes_btn, WM_SETFONT, data.font_btn as WPARAM, 1);
+            data.yes_btn_hwnd = yes_btn;
 
             let no_txt = to_wide("Hayır");
             let no_btn = CreateWindowExW(
@@ -286,9 +341,9 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
                 btn_class.as_ptr(),
                 no_txt.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-                20 + half + gap,
-                footer_top - 64,
-                half,
+                0,
+                0,
+                100,
                 50,
                 hwnd,
                 ID_NO as _,
@@ -296,22 +351,17 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
                 null(),
             );
             SendMessageW(no_btn, WM_SETFONT, data.font_btn as WPARAM, 1);
+            data.no_btn_hwnd = no_btn;
         }
         ReplyType::FreeText => {
-            // Metin giriş kutusu + Gönder düğmesi (alt sıraya sabit)
-            let input_y = footer_top - 58;
-            let send_w = 130;
-            let gap = 10;
-            let edit_w = cw - 40 - send_w - gap;
-
             let edit = CreateWindowExW(
                 0,
                 edit_class.as_ptr(),
                 to_wide("").as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-                20,
-                input_y,
-                edit_w,
+                0,
+                0,
+                100,
                 44,
                 hwnd,
                 ID_EDIT as _,
@@ -327,9 +377,9 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
                 btn_class.as_ptr(),
                 send_txt.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-                20 + edit_w + gap,
-                input_y,
-                send_w,
+                0,
+                0,
+                130,
                 44,
                 hwnd,
                 ID_SEND as _,
@@ -337,39 +387,152 @@ unsafe fn create_controls(hwnd: HWND, hinstance: *mut core::ffi::c_void, data: &
                 null(),
             );
             SendMessageW(send_btn, WM_SETFONT, data.font_btn as WPARAM, 1);
+            data.send_btn_hwnd = send_btn;
 
-            // Hızlı cevap düğmeleri (en fazla 6, 3'erli 2 satır)
-            let count = data.quick_replies.len();
+            for (idx, text) in data.quick_replies.iter().enumerate() {
+                let wtxt = to_wide(text);
+                let qbtn = CreateWindowExW(
+                    0,
+                    btn_class.as_ptr(),
+                    wtxt.as_ptr(),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                    0,
+                    0,
+                    100,
+                    40,
+                    hwnd,
+                    (ID_QUICK_BASE + idx) as _,
+                    hinstance,
+                    null(),
+                );
+                SendMessageW(qbtn, WM_SETFONT, data.font_small as WPARAM, 1);
+                data.quick_btn_hwnds.push(qbtn);
+            }
+        }
+    }
+}
+
+fn compute_card_rect(cw: i32, ch: i32, reply_type: ReplyType, quick_count: usize) -> RECT {
+    let footer_top = ch - FOOTER_COUNTDOWN_H;
+    let actions_top = match reply_type {
+        ReplyType::AckOnly | ReplyType::YesNo => footer_top - 64,
+        ReplyType::FreeText => {
+            let input_y = footer_top - 56;
+            if quick_count == 0 {
+                input_y
+            } else {
+                let rows = quick_count.div_ceil(3) as i32;
+                let total_q_h = rows * 40 + (rows - 1) * 8;
+                input_y - 10 - total_q_h
+            }
+        }
+    };
+    let card_top = HEADER_H + 14;
+    let card_bottom = (actions_top - 14).max(card_top + 100);
+    RECT {
+        left: OUTER_PAD,
+        top: card_top,
+        right: (cw - OUTER_PAD).max(OUTER_PAD + 120),
+        bottom: card_bottom,
+    }
+}
+
+unsafe fn layout_controls(hwnd: HWND, data: &WinPopupData) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let cw = (rc.right - rc.left).max(300);
+    let ch = (rc.bottom - rc.top).max(220);
+
+    // Kapatma düğmesi
+    if !data.close_btn_hwnd.is_null() {
+        MoveWindow(data.close_btn_hwnd, cw - 114, 14, 94, 36, 1);
+    }
+
+    // Mesaj kartı içindeki salt-okunur kaydırılabilir EDIT alanı
+    let card_rc = compute_card_rect(
+        cw,
+        ch,
+        data.state.input().reply_type,
+        data.quick_replies.len(),
+    );
+    if !data.body_edit_hwnd.is_null() {
+        let pad_x = 16;
+        let pad_y = 14;
+        let bx = card_rc.left + pad_x;
+        let by = card_rc.top + pad_y;
+        let bw = (card_rc.right - card_rc.left - pad_x * 2).max(80);
+        let bh = (card_rc.bottom - card_rc.top - pad_y * 2).max(60);
+        MoveWindow(data.body_edit_hwnd, bx, by, bw, bh, 1);
+    }
+
+    let footer_top = ch - FOOTER_COUNTDOWN_H;
+
+    match data.state.input().reply_type {
+        ReplyType::AckOnly => {
+            if !data.ack_btn_hwnd.is_null() {
+                MoveWindow(
+                    data.ack_btn_hwnd,
+                    OUTER_PAD,
+                    footer_top - 62,
+                    (cw - OUTER_PAD * 2).max(120),
+                    48,
+                    1,
+                );
+            }
+        }
+        ReplyType::YesNo => {
+            let gap = 14;
+            let half = ((cw - OUTER_PAD * 2 - gap) / 2).max(80);
+            if !data.yes_btn_hwnd.is_null() {
+                MoveWindow(data.yes_btn_hwnd, OUTER_PAD, footer_top - 62, half, 48, 1);
+            }
+            if !data.no_btn_hwnd.is_null() {
+                MoveWindow(
+                    data.no_btn_hwnd,
+                    OUTER_PAD + half + gap,
+                    footer_top - 62,
+                    half,
+                    48,
+                    1,
+                );
+            }
+        }
+        ReplyType::FreeText => {
+            let input_y = footer_top - 56;
+            let send_w = 130;
+            let gap = 10;
+            let edit_w = (cw - OUTER_PAD * 2 - send_w - gap).max(120);
+
+            if !data.edit_hwnd.is_null() {
+                MoveWindow(data.edit_hwnd, OUTER_PAD, input_y, edit_w, 44, 1);
+            }
+            if !data.send_btn_hwnd.is_null() {
+                MoveWindow(
+                    data.send_btn_hwnd,
+                    OUTER_PAD + edit_w + gap,
+                    input_y,
+                    send_w,
+                    44,
+                    1,
+                );
+            }
+
+            let count = data.quick_btn_hwnds.len();
             if count > 0 {
                 let cols = count.min(3) as i32;
-                let rows = ((count + 2) / 3) as i32;
+                let rows = count.div_ceil(3) as i32;
                 let q_gap = 8;
                 let q_h = 40;
                 let total_q_h = rows * q_h + (rows - 1) * q_gap;
-                let start_y = input_y - 12 - total_q_h;
-                let btn_w = (cw - 40 - (cols - 1) * q_gap) / cols;
+                let start_y = input_y - 10 - total_q_h;
+                let btn_w = ((cw - OUTER_PAD * 2 - (cols - 1) * q_gap) / cols).max(80);
 
-                for (idx, text) in data.quick_replies.iter().enumerate() {
+                for (idx, &qbtn) in data.quick_btn_hwnds.iter().enumerate() {
                     let r = (idx / 3) as i32;
                     let c = (idx % 3) as i32;
-                    let x = 20 + c * (btn_w + q_gap);
+                    let x = OUTER_PAD + c * (btn_w + q_gap);
                     let y = start_y + r * (q_h + q_gap);
-                    let wtxt = to_wide(text);
-                    let qbtn = CreateWindowExW(
-                        0,
-                        btn_class.as_ptr(),
-                        wtxt.as_ptr(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-                        x,
-                        y,
-                        btn_w,
-                        q_h,
-                        hwnd,
-                        (ID_QUICK_BASE + idx) as _,
-                        hinstance,
-                        null(),
-                    );
-                    SendMessageW(qbtn, WM_SETFONT, data.font_small as WPARAM, 1);
+                    MoveWindow(qbtn, x, y, btn_w, q_h, 1);
                 }
             }
         }
@@ -409,6 +572,36 @@ unsafe extern "system" fn wnd_proc(
 
     match msg {
         WM_CREATE => 0,
+        WM_GETMINMAXINFO => {
+            if !ptr.is_null() && lparam != 0 {
+                let data = &*ptr;
+                let mmi = &mut *(lparam as *mut MINMAXINFO);
+                mmi.ptMinTrackSize.x = data.layout.min_w.round() as i32;
+                mmi.ptMinTrackSize.y = data.layout.min_h.round() as i32;
+            }
+            0
+        }
+        WM_SIZE => {
+            if !ptr.is_null() {
+                let data = &*ptr;
+                layout_controls(hwnd, data);
+                InvalidateRect(hwnd, null(), 1);
+            }
+            0
+        }
+        WM_CTLCOLORSTATIC => {
+            if !ptr.is_null() {
+                let data = &*ptr;
+                let ctrl_hwnd = lparam as HWND;
+                if ctrl_hwnd == data.body_edit_hwnd {
+                    let hdc = wparam as HDC;
+                    SetTextColor(hdc, rgb(20, 27, 38));
+                    SetBkColor(hdc, rgb(255, 255, 255));
+                    return data.bg_white_brush as LRESULT;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_TIMER => {
             if !ptr.is_null() {
                 let data = &mut *ptr;
@@ -422,7 +615,7 @@ unsafe extern "system" fn wnd_proc(
                 GetClientRect(hwnd, &mut rc);
                 let footer_rc = RECT {
                     left: 0,
-                    top: rc.bottom - 54,
+                    top: rc.bottom - FOOTER_COUNTDOWN_H,
                     right: rc.right,
                     bottom: rc.bottom,
                 };
@@ -514,16 +707,21 @@ unsafe fn paint_window(hwnd: HWND, hdc: HDC, data: &WinPopupData) {
     } else {
         rgb(235, 243, 252)
     };
+    let card_border = if important {
+        rgb(245, 183, 177)
+    } else {
+        rgb(218, 226, 236)
+    };
 
     // Arka plan
-    fill_solid(hdc, &rc, rgb(248, 250, 252));
+    fill_solid(hdc, &rc, rgb(245, 248, 252));
 
     // Üst şerit
     let header_rc = RECT {
         left: 0,
         top: 0,
         right: cw,
-        bottom: 64,
+        bottom: HEADER_H,
     };
     fill_solid(hdc, &header_rc, banner_bg);
 
@@ -546,12 +744,12 @@ unsafe fn paint_window(hwnd: HWND, hdc: HDC, data: &WinPopupData) {
     };
     let mut header_w = to_wide(header_text);
     let mut title_rc = RECT {
-        left: 20,
-        top: 20,
-        right: cw - 124,
+        left: OUTER_PAD,
+        top: 19,
+        right: cw - 126,
         bottom: 56,
     };
-    let prev_font = windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, data.font_title as _);
+    let prev_font = SelectObject(hdc, data.font_title as _);
     SetTextColor(hdc, accent);
     DrawTextW(
         hdc,
@@ -561,64 +759,37 @@ unsafe fn paint_window(hwnd: HWND, hdc: HDC, data: &WinPopupData) {
         DT_LEFT | DT_WORDBREAK,
     );
 
-    // Mesaj kartı alanı
-    let footer_top = ch - 54;
-    let body_bottom = match data.state.input().reply_type {
-        ReplyType::AckOnly | ReplyType::YesNo => footer_top - 78,
-        ReplyType::FreeText => {
-            let extra = if data.quick_replies.is_empty() {
-                72
-            } else if data.quick_replies.len() <= 3 {
-                126
-            } else {
-                176
-            };
-            (footer_top - extra).max(150)
-        }
-    };
-    let card_rc = RECT {
-        left: 20,
-        top: 78,
-        right: cw - 20,
-        bottom: body_bottom,
-    };
-    fill_solid(hdc, &card_rc, rgb(255, 255, 255));
-
-    // Mesaj metni
-    let mut body_w = to_wide(&data.state.input().body);
-    let mut body_rc = RECT {
-        left: card_rc.left + 16,
-        top: card_rc.top + 14,
-        right: card_rc.right - 16,
-        bottom: card_rc.bottom - 14,
-    };
-    windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, data.font_body as _);
-    SetTextColor(hdc, rgb(22, 28, 38));
-    let _ = DrawTextW(
-        hdc,
-        body_w.as_mut_ptr(),
-        -1,
-        &mut body_rc,
-        DT_LEFT | DT_WORDBREAK,
+    // Mesaj kartı arka planı + ince kenarlık (metin salt-okunur EDIT içinde gösterilir)
+    let card_rc = compute_card_rect(
+        cw,
+        ch,
+        data.state.input().reply_type,
+        data.quick_replies.len(),
     );
+    fill_solid(hdc, &card_rc, rgb(255, 255, 255));
+    let border_brush = CreateSolidBrush(card_border);
+    if !border_brush.is_null() {
+        FrameRect(hdc, &card_rc, border_brush);
+        DeleteObject(border_brush as _);
+    }
 
     // Alt geri sayım çubuğu (süresiz ise yalnızca bilgi metni gösterilir)
     if data.state.is_unlimited() {
         let mut rem_w = to_wide("Süresiz duyuru");
         let mut rem_rc = RECT {
-            left: 20,
+            left: OUTER_PAD,
             top: ch - 34,
-            right: cw - 20,
+            right: cw - OUTER_PAD,
             bottom: ch - 8,
         };
-        windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, data.font_small as _);
-        SetTextColor(hdc, rgb(90, 102, 118));
+        SelectObject(hdc, data.font_small as _);
+        SetTextColor(hdc, rgb(86, 99, 117));
         DrawTextW(hdc, rem_w.as_mut_ptr(), -1, &mut rem_rc, DT_LEFT);
     } else {
         let bar_bg = RECT {
-            left: 20,
-            top: ch - 42,
-            right: cw - 20,
+            left: OUTER_PAD,
+            top: ch - 40,
+            right: cw - OUTER_PAD,
             bottom: ch - 30,
         };
         fill_solid(hdc, &bar_bg, rgb(226, 232, 240));
@@ -638,18 +809,17 @@ unsafe fn paint_window(hwnd: HWND, hdc: HDC, data: &WinPopupData) {
         let remaining = data.state.remaining_secs().ceil() as u32;
         let mut rem_w = to_wide(&format!("Kalan süre: {remaining} sn"));
         let mut rem_rc = RECT {
-            left: 20,
-            top: ch - 26,
-            right: cw - 20,
+            left: OUTER_PAD,
+            top: ch - 25,
+            right: cw - OUTER_PAD,
             bottom: ch - 4,
         };
-        windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, data.font_small as _);
-        SetTextColor(hdc, rgb(90, 102, 118));
+        SelectObject(hdc, data.font_small as _);
+        SetTextColor(hdc, rgb(86, 99, 117));
         DrawTextW(hdc, rem_w.as_mut_ptr(), -1, &mut rem_rc, DT_LEFT);
     }
 
-    let _ = DT_CALCRECT;
-    windows_sys::Win32::Graphics::Gdi::SelectObject(hdc, prev_font);
+    SelectObject(hdc, prev_font);
 }
 
 unsafe fn fill_solid(hdc: HDC, rc: &RECT, color: COLORREF) {
